@@ -1262,21 +1262,37 @@ INSERT dbo.Signup VALUES ('bad@@');        -- CHECK ihlali → reddedilir
 
 Bu örnekleri SQL Server 2025 üzerinde bizzat çalıştırdım: gerçek belgeleri yerel bir embedding modeliyle (Ollama `all-minilm`, 384 boyut) vektöre çevirdim, `vector(384)` kolonuna yükledim ve canlı `VECTOR_DISTANCE` ile aradım. (Üretimde embedding için `AI_GENERATE_EMBEDDINGS` + Azure OpenAI kullanırsın, bkz. Bölüm 2.4; motorun HTTPS zorunluluğu unutulmamalı.)
 
-**1) Bilgi tabanı, gerçek embedding'lerle yükle.** Her belge dış bir modelle embed edilir; sonuç `vector(384)` olarak saklanır:
+**1) Bilgi tabanını hazır vektörlerle yükle.** Depodaki `examples/01-semantic-search-kb.sql` betiği, 6 belgeyi içeren `dbo.Kb` tablosunu ve sabit bir soru vektörünü tutan `dbo.KbQuery` tablosunu oluşturur. Vektörler Ollama `all-minilm` modelinden alınmış gerçek 384 boyutlu embedding'lerdir. Betiği çalıştırmak için model ya da dış servis gerekmez, boş bir laboratuvarda `DevBook` yoksa onu da oluşturur. Depo kök dizininden çalıştır (kapsayıcı adı ve parola Bölüm 1.2'deki gibi):
 
-```proje-1.sql
-CREATE TABLE dbo.Kb (id int PRIMARY KEY, chunk nvarchar(300), embedding vector(384));
--- Her satır, bir embedding modelinden gelen 384 boyutlu gerçek vektörle doldurulur
-INSERT dbo.Kb VALUES (1, N'SQL Server 2025 offers a built-in vector type and DiskANN index for semantic similarity search.', CAST('[...]' AS vector(384)));
--- ... 6 belge ...
+```bash
+docker cp examples/01-semantic-search-kb.sql sqldev2025:/tmp/kb.sql
+docker exec sqldev2025 /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P '<SA_PAROLASI>' -C -No -b -i /tmp/kb.sql
 ```
 
-**2) Soruyu embed et, en yakın 3 belgeyi getir** (canlı çıktı):
+Yüklemeyi kontrol et, her belge 384 boyutlu olmalı:
+
+```proje-1.sql
+SELECT id, VECTORPROPERTY(embedding, 'Dimensions') AS dims, LEFT(chunk, 50) AS chunk
+FROM dbo.Kb ORDER BY id;
+```
+
+```out
+id  dims  chunk
+--  ----  --------------------------------------------------
+1   384   SQL Server 2025 offers a built-in vector type and
+2   384   Optimized Locking reduces lock blocking and memory
+3   384   The native JSON type stores documents in a binary
+4   384   Regular expression functions provide pattern match
+5   384   Change Event Streaming publishes changes to Azure
+6   384   Always Encrypted keeps data hidden even from the d
+```
+
+**2) Sabit soru vektörüyle en yakın 3 belgeyi getir** (canlı çıktı):
 
 ```proje-2.sql
-DECLARE @q vector(384) = CAST('[...soru embedding...]' AS vector(384));
+DECLARE @q vector(384) = (SELECT embedding FROM dbo.KbQuery WHERE id = 1);
 SELECT TOP (3) id, chunk, ROUND(VECTOR_DISTANCE('cosine', embedding, @q), 4) AS dist
-FROM dbo.Kb ORDER BY dist;
+FROM dbo.Kb ORDER BY dist, id;
 ```
 
 Soru: *"how do I find semantically similar text in the database?"*
@@ -1286,17 +1302,59 @@ id  chunk                                                                       
 --  ------------------------------------------------------------------------------------------------  ------
 1   SQL Server 2025 offers a built-in vector type and DiskANN index for semantic similarity search.   0.4082
 3   The native JSON type stores documents in a binary format and speeds up indexed queries.           0.7696
-4   Regular expression functions provide pattern matching and validation without CLR.                 0.8228
+4   Regular expression functions provide pattern matching and validation without CLR.                 0.8225
 ```
 
-Anlamsal arama çalışıyor: soru "vektör" kelimesini içermese de en yakın belge (0.41) **semantik arama**dan bahseden #1; JSON (0.77) ve RegEx (0.82) belirgin biçimde uzak. Mesafe farkı sıralamanın gerçekten anlama dayandığını gösterir.
+Beklenen komşu kimlikleri `1, 3, 4`'tür. Anlamsal arama çalışıyor: soru "vektör" kelimesini içermese de en yakın belge (0.41) **semantik arama**dan bahseden #1, JSON (0.77) ve RegEx (0.82) belirgin biçimde uzak. Mesafe farkı sıralamanın gerçekten anlama dayandığını gösterir. Eşit mesafede sıralama sabit kalsın diye `ORDER BY dist, id` yazdık.
 
-**3) API olarak sun, tek satır kod bile yazmadan.** Aynı tabloyu Data API Builder ile REST'e aç (bkz. Bölüm 5.2); bu da **canlı** doğrulandı:
+**Kendi embedding'lerini üretmek istersen.** `samples/SemanticSearch/make-kb.py` aynı veriyi yerel bir Ollama modelinden üretir. `ollama pull all-minilm` ile modeli indirip `python3 samples/SemanticSearch/make-kb.py kb.sql query.txt` komutunu çalıştırman yeter. Depodaki hazır veri bu betikle üretildi, betik çalıştırılınca depodakiyle birebir aynı `INSERT` satırlarını üretti. Model ya da belge listesini değiştirirsen vektör boyutu da değişebilir, o zaman tablodaki `vector(384)` tanımını güncelle.
 
-```out GET /api/Article?$first=2: DAB gerçek yanıtı
-{ "value": [
-    { "id": 1, "title": "Article 1", "embedding": [0.01, 0.02, 0.03, 0.04, 0.05] },
-    { "id": 2, "title": "Article 2", "embedding": [0.02, 0.04, 0.06, 0.08, 0.10] } ] }
+**3) API olarak sun, tek satır kod yazmadan.** Aynı tabloyu Data API Builder ile REST'e aç (kurulum ve önkoşullar için Bölüm 5.2). Bu mini proje için hazır yapılandırma `samples/DataApiBuilder/dab-config-kb.json` dosyasında. Yapılandırmanın varlıklara ait kısmı:
+
+```proje-3.json
+{
+  "entities": {
+    "Kb": {
+      "source": "dbo.Kb",
+      "rest": { "path": "/Kb" },
+      "permissions": [
+        { "role": "anonymous", "actions": ["read"] }
+      ]
+    },
+    "KbSearch": {
+      "source": {
+        "object": "dbo.usp_KbSearch",
+        "type": "stored-procedure",
+        "parameters": { "question_id": 1, "top": 3 }
+      },
+      "rest": { "path": "/KbSearch", "methods": ["GET"] },
+      "graphql": { "enabled": false },
+      "permissions": [
+        { "role": "anonymous", "actions": ["execute"] }
+      ]
+    }
+  }
+}
+```
+
+İki ayrı şey sunuyor ve ikisini karıştırma. `Kb` varlığı tablonun düz okunmasıdır, anlamsal sıralama yapmaz:
+
+```bash
+curl -s 'http://localhost:5000/api/Kb?$first=3&$select=id,chunk'
+```
+
+```out DAB gerçek yanıtı: tablo okuması (id sırasıyla ilk üç satır, anlamsal sıralama değil)
+{"value":[{"id":1,"chunk":"SQL Server 2025 offers a built-in vector type and DiskANN index for semantic similarity search."},{"id":2,"chunk":"Optimized Locking reduces lock blocking and memory under high-concurrency OLTP workloads."},{"id":3,"chunk":"The native JSON type stores documents in a binary format and speeds up indexed queries."}],"nextLink":"http://localhost:5000/api/Kb?$first=3&$select=id,chunk&$after=W3siRW50aXR5TmFtZSI6IktiIiwiRmllbGROYW1lIjoiaWQiLCJGaWVsZFZhbHVlIjozLCJEaXJlY3Rpb24iOjB9XQ=="}
+```
+
+Anlamsal sıralamayı `dbo.usp_KbSearch` saklı yordamı sunar. Betik bu yordamı oluşturur, içinde yukarıdaki sorgunun aynısı çalışır:
+
+```bash
+curl -s 'http://localhost:5000/api/KbSearch?question_id=1'
+```
+
+```out DAB gerçek yanıtı: anlamsal arama (SQL ile aynı kimlikler: 1, 3, 4)
+{"value":[{"id":1,"chunk":"SQL Server 2025 offers a built-in vector type and DiskANN index for semantic similarity search.","dist":0.4082},{"id":3,"chunk":"The native JSON type stores documents in a binary format and speeds up indexed queries.","dist":0.7696},{"id":4,"chunk":"Regular expression functions provide pattern matching and validation without CLR.","dist":0.8225}]}
 ```
 
 Sonuç: **chunk (canlı) → embed (gerçek model) → sakla (`vector`) → ara (`VECTOR_DISTANCE`, canlı) → sun (DAB REST, canlı)**, hepsi veritabanı merkezli, ayrı bir vektör DB'si veya arama servisi olmadan.
