@@ -28,6 +28,8 @@ GitHub can't preview `.docx`, **click the PDF to read in the browser.**
 
 Çalıştırılabilir T-SQL örnekleri / Runnable T-SQL examples → [`examples/`](examples/)
 
+Baskıların nasıl üretildiği / How the editions are built → [`docs/baski-uretimi.md`](docs/baski-uretimi.md)
+
 ---
 
 ## 🇹🇷 Ne var içinde?
