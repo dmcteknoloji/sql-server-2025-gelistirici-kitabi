@@ -1,4 +1,4 @@
-<!doctype html><html lang="tr"><head><meta charset="utf-8"><title>Yazılımcılar İçin SQL Server 2025</title><style>
+<!doctype html><html lang="tr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Yazılımcılar İçin SQL Server 2025</title><style>
 @page { size: A4; margin: 17mm 15mm 16mm; }
 * { box-sizing: border-box; }
 html { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
@@ -37,6 +37,15 @@ hr { border:0; border-top:1px solid #c8d2d8; margin:16px 0; }
 figure.img { margin:12px 0; text-align:center; page-break-inside:avoid; }
 figure.img img { max-width:96%; height:auto; }
 figure.img figcaption { font-size:8.6pt; color:#6e7c88; font-style:italic; margin-top:4px; }
+
+@media screen and (max-width: 700px) {
+  body { padding: 0 14px; overflow-wrap: break-word; }
+  .cover { padding-top: 24mm; }
+  .cover .t { font-size: 24pt; }
+  table { display: block; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  pre { overflow-x: auto; }
+  figure.img img { max-width: 100%; }
+}
 </style></head><body><div class="cover"><img src="brand/dmc-logo.png" alt="DMC" style="height:64px;margin-bottom:26px"><div class="kick">SQL SERVER 2025</div><div class="t">Yazılımcılar İçin SQL Server 2025</div><div class="s">Vektör, JSON, RegEx ve AI · görsellerle ve canlı örneklerle geliştirici rehberi</div><div class="rule"></div><div class="m">Çağlar Özenç · caglarozenc.com · DMC Bilgi Teknolojileri · 2026</div></div><h1 class="first">Önsöz</h1>
 <p>SQL Server 2025 çıktığında en çok merak ettiğim şey, pazarlama başlıklarının arkasında bir geliştiricinin günlük işini gerçekten neyin değiştirdiğiydi. Yıllardır SQL Server'la yaşayan biri olarak, "yeni sürüm geldi" cümlesinin çoğu zaman "birkaç yeni bayrak, birkaç uyarı ve bir sürü ince ayrıntı" demek olduğunu bilirim.</p>
 <p>Bu kitabı, o ince ayrıntıları bir kez kendim yaşayıp yazmak için hazırladım. İçindeki hemen her örneği canlı bir SQL Server 2025 üzerinde çalıştırdım; dokümanla derlemenin ayrıştığı, bir özelliğin kutu üründe ve bulutta farklı davrandığı yerleri tek tek işaretledim. Amacım, aynı tuzaklara benden sonra düşmemen.</p>
@@ -55,7 +64,7 @@ Enterprise Developer Edition (64-bit) on Linux (Ubuntu 24.04)</code></pre>
 <h2>1.1 Neler değişti: 30 saniyelik özet</h2>
 <p>SQL Server 2025 (sürüm <strong>17.x</strong>), 2016'dan bu yana en geniş motor sürümü. Geliştirici açısından öne çıkanlar:</p>
 <ul><li><strong>Yerleşik vektör tipi ve vektör arama</strong>: RAG / semantik arama için ayrı bir vektör veritabanına gerek kalmadan.</li><li><strong>Gerçek `json` veri tipi</strong>: <code>nvarchar(max)</code> içinde JSON saklama dönemi bitti.</li><li><strong>Dilin içinde RegEx</strong>: CLR'sız desen eşleştirme, çıkarma, doğrulama.</li><li><strong>Uygulama entegrasyonu</strong>: T-SQL'den REST çağrısı, otomatik REST/GraphQL (Data API Builder), AI ajanları için MCP sunucusu, Event Hubs'a değişiklik akışı (CES).</li><li><strong>Eşzamanlılık</strong>: Optimized Locking blokajı ve kilit belleğini köklü biçimde azaltır.</li><li><strong>Ücretsiz geliştirici sürümleri</strong>: Standard Developer ve Enterprise Developer.</li></ul>
-<figure class="img"><img src="assets/fig-platform.png" alt=""><figcaption>Şekil 1: Veritabanı artık bir AI uygulama platformu</figcaption></figure>
+<figure class="img"><img src="assets/fig-platform.png" alt="Merkezde SQL Server 2025 (17.x) kutusu var, ona altı yetenek bağlanıyor: Vektör ve AI (vector, VECTOR_SEARCH), Native JSON (json, OPENJSON), RegEx (REGEXP_LIKE ve diğerleri), REST / DAB (otomatik API), MCP Server (AI ajanları) ve CES (Event Hubs akışı)."><figcaption>Şekil 1: Veritabanı artık bir AI uygulama platformu</figcaption></figure>
 <h2>1.2 Ortamı Docker ile 60 saniyede kur</h2>
 <p>Bu kitabı hazırlarken kullandığım komut; sende de aynısı çalışır:</p>
 <div class="cap">» bash</div>
@@ -141,7 +150,7 @@ PREVIEW_FEATURES  1</code></pre>
 <p>Performans temalı yeni bilet, bağlantı veya yedekleme biletlerini değil iki performans biletini getirdi. Gerçekte <code>vector(3)</code> yerine bir embedding modelinden gelen <code>vector(384)</code>/<code>vector(1536)</code> kullanırsın (bkz. Bölüm 11.4).</p>
 <h2>2.3 Yaklaşık (ANN) arama: DiskANN vektör indeksi</h2>
 <p>Milyonlarca satırda exact tarama pahalıdır. <strong>DiskANN</strong> tabanlı bir vektör indeksi, yaklaşık en yakın komşu (ANN) aramasıyla bunu ölçeklenebilir kılar.</p>
-<figure class="img"><img src="assets/fig-ann.png" alt=""><figcaption>Şekil 2: Exact (kNN) tüm satırlarla karşılaştırır; DiskANN (ANN) graf üzerinde atlayarak çok daha az karşılaştırma yapar</figcaption></figure>
+<figure class="img"><img src="assets/fig-ann.png" alt="İki panelli karşılaştırma. Solda Exact (kNN), VECTOR_DISTANCE ile ORDER BY: sorgu noktası tüm satırlarla karşılaştırılır, O(n). Sağda Approximate (DiskANN), CREATE VECTOR INDEX ile VECTOR_SEARCH: graf üzerinde atlanır, çok az karşılaştırma yapılır. Alt not: söz dizimi kutuda TOP_N, Azure SQL ve Fabric'te TOP (N) WITH APPROXIMATE."><figcaption>Şekil 2: Exact (kNN) tüm satırlarla karşılaştırır; DiskANN (ANN) graf üzerinde atlayarak çok daha az karşılaştırma yapar</figcaption></figure>
 <p>Denerken dört pratik tuzağa takıldım, sırayla:</p>
 <p><strong>Tuzak 1, Önizleme bayrağı.</strong> Vektör indeks + <code>VECTOR_SEARCH</code> kutu üründe önizlemedir: <code>PREVIEW_FEATURES = ON</code> gerekir (Azure SQL DB / Fabric SQL'de gerekmez).</p>
 <p><strong>Tuzak 2, `SET QUOTED_IDENTIFIER ON`.</strong> Bu ayar kapalıysa indeks oluşturma <strong>Msg 1934</strong> ile başarısız olur (sqlcmd'de varsayılan kapalıdır; SSMS'te açıktır):</p>
@@ -191,7 +200,7 @@ vec_idx  VECTOR</code></pre>
 2   Article 2  9.5465958118438721E-2
 3   Article 3  9.5465958118438721E-2</code></pre>
 <blockquote><p><strong>Azure SQL DB / Fabric SQL'de</strong> aynı sorgu "en güncel sürüm" indeksle şöyle yazılır, <code>TOP_N</code> yerine <code>TOP (N) WITH APPROXIMATE</code>, ve <code>ORDER BY</code> yalnızca <code>distance</code> ASC olmalı: <code>SELECT TOP (3) WITH APPROXIMATE t.id, s.distance FROM VECTOR_SEARCH(TABLE = ... AS t, COLUMN = ..., SIMILAR_TO = @qv, METRIC = 'cosine') AS s ORDER BY s.distance;</code>. Güncel indeksler ayrıca <strong>tam DML</strong> (INSERT/UPDATE/DELETE) ve <strong>iterative filtering</strong> (WHERE'in aramanın içinde uygulanması) getirir; eski indeksler tabloyu salt-okunur yapıp filtreyi aramadan sonra uygulardı.</p></blockquote>
-<figure class="img"><img src="assets/fig-boxcloud.png" alt=""><figcaption>Şekil 3: Aynı `VECTOR_SEARCH`, kutuda `TOP_N`, Azure SQL/Fabric'te `TOP (N) WITH APPROXIMATE`</figcaption></figure>
+<figure class="img"><img src="assets/fig-boxcloud.png" alt="Vektör arama, kutu ürün ve bulut karşılaştırması. SQL Server 2025 (kutu): VECTOR_SEARCH(TABLE=t AS x, ..., METRIC='cosine', TOP_N = 5). Azure SQL DB ve Fabric: SELECT TOP (5) WITH APPROXIMATE FROM VECTOR_SEARCH(...) ORDER BY distance."><figcaption>Şekil 3: Aynı `VECTOR_SEARCH`, kutuda `TOP_N`, Azure SQL/Fabric'te `TOP (N) WITH APPROXIMATE`</figcaption></figure>
 <h2>2.4 Embedding'i veritabanının içinde üret</h2>
 <p><code>CREATE EXTERNAL MODEL</code> bir AI çıkarım uç noktasını (Azure OpenAI, OpenAI, Ollama, ONNX Runtime) veritabanı nesnesi olarak tanımlar; <code>AI_GENERATE_EMBEDDINGS</code> bu modelle embedding üretir. Managed Identity ile <strong>anahtar saklamadan</strong> kimlik doğrularsın.</p>
 <div class="cap">» 06-external-model.sql</div>
@@ -263,7 +272,7 @@ SQL Server 2025 yazılımcı   1            25
 lar için yerleşik vektör    2            25
 ve JSON getirir.            3            16</code></pre>
 <p><code>OVERLAP</code> (0-50 arası yüzde) ile ardışık parçaların örtüşmesini sağlayarak retrieval doğruluğunu artırırsın. Tam RAG akışı: <code>AI_GENERATE_CHUNKS</code> → <code>AI_GENERATE_EMBEDDINGS</code> → <code>vector(1536)</code> kolonuna <code>INSERT</code> → sorgu vektörüyle <code>VECTOR_DISTANCE</code>/<code>VECTOR_SEARCH</code>.</p>
-<figure class="img"><img src="assets/fig-rag.png" alt=""><figcaption>Şekil 4: Uçtan uca RAG hattı, tamamen veritabanının içinde</figcaption></figure>
+<figure class="img"><img src="assets/fig-rag.png" alt="Beş adımlı hat soldan sağa: Belge veya Metin (nvarchar(max)), Parçala (AI_GENERATE_CHUNKS), Embed (AI_GENERATE_EMBEDDINGS), Sakla (vector(1536)), Ara (VECTOR_SEARCH). Alt not: kullanıcı sorusu, embedding, en yakın parçalar, LLM'e bağlam (RAG)."><figcaption>Şekil 4: Uçtan uca RAG hattı, tamamen veritabanının içinde</figcaption></figure>
 <h2>2.6 Uygulama tarafı: .NET ve EF Core</h2>
 <p>Native vektör, <strong>`Microsoft.Data.SqlClient` 6.1.0+</strong> ile TDS üzerinden ikili taşınır; <code>SqlVector&lt;float&gt;</code> tipi eklendi. <strong>.NET 10</strong>'da <code>SqlDbType.Vector</code> numaralandırması var. Eski istemciler için SQL Server vektörü <code>varchar(max)</code> olarak sunarak geriye uyumluluğu korur.</p>
 <p><strong>EF Core 10</strong> vektörü ve <code>VECTOR_DISTANCE</code>'ı tam destekler (yalnız SQL Server 2025+):</p>
@@ -279,7 +288,7 @@ ve JSON getirir.            3            16</code></pre>
 <blockquote><p><strong>Not:</strong> EF Core 11'den itibaren vektör özellikleri, büyük oldukları için sorguda <strong>varsayılan yüklenmez</strong>, gerektiğinde açıkça seçilir. Dapper ile de <code>SqlVector&lt;float&gt;</code> doğrudan parametre olarak bağlanır.</p></blockquote>
 <h2>2.7 Exact mı, ANN mı?: canlı ölçüm</h2>
 <p>Karar için gerçek sayı gerekir. <strong>100.000 satır, 16 boyutlu</strong> bir tabloda aynı sorguyu exact (indeks yok) ve DiskANN ANN (<code>VECTOR_SEARCH</code>) ile 5'er kez çalıştırdım (warm cache):</p>
-<figure class="img"><img src="assets/fig-perf.png" alt=""><figcaption>Şekil 5: Exact kNN ~13 ms, DiskANN ANN ~5 ms (100.000 satır, 16 boyut; kendi ölçümüm)</figcaption></figure>
+<figure class="img"><img src="assets/fig-perf.png" alt="Sütun grafiği, sorgu süresi (100.000 satır, 16 boyut, sıcak önbellek). Exact (kNN) yaklaşık 13 ms, Approximate (DiskANN) yaklaşık 5 ms. Alt not: yaklaşık 3 kat hızlı, fark satır sayısı ve boyut arttıkça büyür."><figcaption>Şekil 5: Exact kNN ~13 ms, DiskANN ANN ~5 ms (100.000 satır, 16 boyut; kendi ölçümüm)</figcaption></figure>
 <ul><li><strong>Exact (kNN):</strong> ~11-14 ms (medyan ~13 ms). Her sorgu tüm satırlarla karşılaştırır: O(n).</li><li><strong>ANN (DiskANN):</strong> ~4-5 ms (kimi warm çağrı &lt;1 ms). Graf üzerinde atlar.</li></ul>
 <p>Bu ölçekte ANN <strong>~3× hızlı</strong>; asıl kazanç ise <strong>satır sayısı ve boyut arttıkça</strong> ortaya çıkar (milyonlarca satır ve 768/1536 boyutta fark çok daha belirginleşir). <strong>Pratik kural:</strong> birkaç yüz bin satıra ve düşük gecikme ihtiyacına kadar exact yeterli ve basittir; ötesinde DiskANN indeksine geç. ANN <em>yaklaşıktır</em>, %100 kesinlik şartsa exact kullan.</p>
 <blockquote><p><strong>Kutu ürün notu:</strong> Bu ANN ölçümü kutu üründe <code>VECTOR_SEARCH ... TOP_N</code> sözdizimiyle alındı; <code>PREVIEW_FEATURES = ON</code> ve <code>SET QUOTED_IDENTIFIER ON</code> gerekir (bkz. Bölüm 10, Sorun Giderme).</p></blockquote>
@@ -485,7 +494,7 @@ growth    1.386000</code></pre>
 <p><strong>SQL MCP Server</strong> (Data API Builder üzerinden), özel veya Foundry AI ajanlarının veritabanına <strong>güvenli, denetimli</strong> biçimde bağlanmasını sağlar. GitHub Copilot ve Cursor gibi araçlar MCP ile şemayı ve veriyi mantık yürüterek okuyabilir. Azure SQL Hyperscale'de doğrudan bir SQL MCP uç noktası da vardır.</p>
 <h2>5.4 Olay akışı: Change Event Streaming (CES)</h2>
 <p>CES, DML değişikliklerini (insert/update/delete) <strong>şema + eski/yeni değerlerle</strong> near-real-time olarak <strong>Azure Event Hubs</strong>'a yayınlar. Format: <strong>CloudEvent</strong> (JSON veya Avro Binary). CDC'nin olay-güdümlü halefi, mikroservisleri, cache invalidasyonunu, arama indekslemesini veriyle senkron tutmak için.</p>
-<figure class="img"><img src="assets/fig-ces.png" alt=""><figcaption>Şekil 6: Değişiklik akışı DML → CES → Event Hubs (CloudEvent) → tüketiciler</figcaption></figure>
+<figure class="img"><img src="assets/fig-ces.png" alt="Akış şeması: SQL Server 2025 (INSERT, UPDATE, DELETE) ardından CES (değişiklik yakala), ardından Azure Event Hubs (CloudEvent, JSON veya Avro), oradan iki tüketiciye: Mikroservisler ile Arama indeksi veya Cache."><figcaption>Şekil 6: Değişiklik akışı DML → CES → Event Hubs (CloudEvent) → tüketiciler</figcaption></figure>
 <p><strong>Saha örneği: aramayı ve önbelleği veriyle senkron tut.</strong> Bir sipariş güncellendiğinde CES bu değişikliği Event Hubs'a bir CloudEvent olarak yayınlar; tüketici bir mikroservis olayı alıp arama indeksini ve önbelleği tazeler. Böylece "veritabanı yazıldı ama arama sonuçları/önbellek eski" sorununu, poll eden bir job veya uygulama tarafında ek kod yazmadan çözersin.</p>
 <blockquote><p>CES bir <strong>önizleme</strong> özelliğidir (<code>PREVIEW_FEATURES</code>). Yükseltme notu: eski <strong>Synapse Link</strong> kaldırıldı; analitik replikasyon için yeni yol <strong>Fabric Mirroring</strong>'dir (bkz. Bölüm 8).</p></blockquote>
 <hr>
@@ -493,7 +502,7 @@ growth    1.386000</code></pre>
 <p>Developer'ın günlük hayatını en çok etkileyen motor yenilikleri.</p>
 <h2>6.1 Optimized Locking</h2>
 <p><strong>Optimized Locking</strong>, kilit belleğini ve blokajı köklü biçimde azaltır. İki mekanizma: <strong>Lock After Qualification (LAQ)</strong> (satır ancak niteledikten sonra kilitlenir) ve <strong>işlem-kimliği (TID) kilitleme</strong>. Sonuç: kilit yükseltmesi (lock escalation) büyük ölçüde ortadan kalkar, yüksek eşzamanlı OLTP'de çok daha az blokaj.</p>
-<figure class="img"><img src="assets/fig-locking.png" alt=""><figcaption>Şekil 7: Geleneksel kilitleme tüm sayfayı/tabloyu kilitler; Optimized Locking yalnız niteleyen satırı kilitler</figcaption></figure>
+<figure class="img"><img src="assets/fig-locking.png" alt="İki panel. Geleneksel kilitleme: dört satırın dördü de kilitli, tüm sayfa veya tablo kilitlenir (escalation). Optimized Locking (LAQ): yalnızca niteleyen bir satır kilitli, diğer üçü serbest. Alt not: ön koşul Accelerated Database Recovery (ADR) ve RCSI, sonuç daha az blokaj."><figcaption>Şekil 7: Geleneksel kilitleme tüm sayfayı/tabloyu kilitler; Optimized Locking yalnız niteleyen satırı kilitler</figcaption></figure>
 <p>Ön koşul <strong>Accelerated Database Recovery (ADR)</strong>'dir; <strong>RCSI</strong> ile en iyi sonucu verir:</p>
 <div class="cap">» 21-optimized-locking.sql</div>
 <pre><code><span class="tk-k">ALTER</span> <span class="tk-k">DATABASE</span> DevBook <span class="tk-k">SET</span> ACCELERATED_DATABASE_RECOVERY = <span class="tk-k">ON</span>;
@@ -546,7 +555,7 @@ HotCounter  1                    SCHEMA_AND_DATA</code></pre>
 <p>Yeni RegEx/JSON fonksiyonları bile string birleştirmeyle sorgu kurmayı mazur göstermez. Daima parametreli komut kullan (<code>SqlParameter</code>, EF Core, Dapper otomatik parametreler). Dinamik SQL şartsa <code>sp_executesql</code> + parametre.</p>
 <h2>7.2 Veriyi katman katman koru</h2>
 <table><thead><tr><th>Katman</th><th>Araç</th><th>Ne zaman</th></tr></thead><tbody><tr><td>Kullanımda şifreleme</td><td>Always Encrypted (+ secure enclaves)</td><td>DBA bile göremesin; enclave ile eşitlik dışı sorgu</td></tr><tr><td>Satır izolasyonu</td><td>Row-Level Security (RLS)</td><td>Çok-kiracılı uygulamalarda kiracı ayrımı</td></tr><tr><td>Maskeleme</td><td>Dynamic Data Masking (DDM)</td><td>PII'yi arayüzde gizle</td></tr><tr><td>Kurcalama kanıtı</td><td>Ledger</td><td>Kriptografik doğrulanabilirlik / uyumluluk</td></tr><tr><td>Kütle şifreleme</td><td>TDE + AKV/Managed HSM</td><td>Diskte şifreli veri</td></tr></tbody></table>
-<figure class="img"><img src="assets/fig-security.png" alt=""><figcaption>Şekil 8: Katmanlı savunma: aktarımdan diske kadar her katman ayrı bir güvenceyi ekler</figcaption></figure>
+<figure class="img"><img src="assets/fig-security.png" alt="Altı katmanlı savunma, dıştan içe: Aktarım (TLS 1.3 ve TDS 8.0), Kimlik (Entra ve Managed Identity), Satır (Row-Level Security), Sütun (Dynamic Data Masking, yıldızlı dipnotla), Kullanımda (Always Encrypted), Diskte (TDE ve AKV veya HSM). Yıldızlı dipnotun metni görselde kesik, "maskeleme ≠ yetkile" diye başlıyor."><figcaption>Şekil 8: Katmanlı savunma: aktarımdan diske kadar her katman ayrı bir güvenceyi ekler</figcaption></figure>
 <h2>7.3 RLS + DDM: canlı örnek ve önemli bir uyarı</h2>
 <div class="cap">» 23-rls-ddm.sql</div>
 <pre><code><span class="tk-k">CREATE</span> <span class="tk-k">TABLE</span> dbo.Customers (
