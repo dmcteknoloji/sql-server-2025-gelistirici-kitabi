@@ -25,6 +25,8 @@ Microsoft SQL Server 2025 (RTM-CU7) - 17.0.4065.4 (X64)
 Enterprise Developer Edition (64-bit) on Linux (Ubuntu 24.04)
 ```
 
+> **Sürüm notu:** Çıktılar yukarıdaki RTM-CU7 derlemesinde alındı. Önizleme durumu ve bazı davranışlar cumulative update (CU) ile değişir. En belirgin örnek fuzzy eşleşmedir: RTM, CU7 ve CU8'de `PREVIEW_FEATURES = ON` ister, Microsoft sürüm notlarına göre CU11'de genel kullanıma geçti ve sonuçları da değişti (bkz. Bölüm 4.4).
+
 > **Neden gerçek çıktı?** Önizleme özelliklerinin sözdizimi dokümanla derleme (build) arasında farklılaşabilir. Bu kitap, örnekleri canlı bir motorda doğrulayarak "dokümanda öyle yazıyordu ama çalışmadı" tuzağını ortadan kaldırır. Nerede kutu ürünle Azure SQL/Fabric ayrıştıysa, bu ayrım açıkça belirtilmiştir.
 
 ## 1.1 Neler değişti: 30 saniyelik özet
@@ -61,7 +63,7 @@ docker exec -it sqldev2025 /opt/mssql-tools18/bin/sqlcmd \
 
 ## 1.3 Önizleme özelliklerini ve uyumluluk düzeyini aç
 
-Bazı yenilikler (vektör indeks, CES, fuzzy eşleşme vb.) **veritabanı-kapsamlı önizleme bayrağı** ister. Ayrıca yeni fonksiyonların bir kısmı **uyumluluk düzeyi 170**'e ihtiyaç duyar (`AI_GENERATE_CHUNKS` gibi).
+Bazı yenilikler (vektör indeks, CES vb.) **veritabanı-kapsamlı önizleme bayrağı** ister. Fuzzy eşleşme de CU11'e kadar bu gruptadır, CU11'den itibaren bayrak gerekmez (bkz. Bölüm 4.4). Ayrıca yeni fonksiyonların bir kısmı **uyumluluk düzeyi 170**'e ihtiyaç duyar (`AI_GENERATE_CHUNKS` gibi).
 
 ```sql
 CREATE DATABASE DevBook;
@@ -565,21 +567,58 @@ dev
 
 ## 4.4 Fuzzy (yaklaşık) string eşleşme
 
-Yazım hatası toleransı, kayıt eşleştirme (record matching) için. Önizleme özellikleridir:
+İki sistemde aynı müşteri farklı yazılmış olsun: birinde `Istanbul`, ötekinde `Istambul`. `=` bu iki değeri eşleştirmez, `LIKE` de işe yaramaz. Kayıt eşleştirmede ihtiyacın "bunlar büyük olasılıkla aynı şehir" diyebilen bir ölçüdür. Fuzzy işlevleri bu ölçüyü verir.
+
+Aşağıdaki sorgu üç çifti karşılaştırır: iki yazım hatası (`Istanbul`/`Istambul` ve `Ankara`/`Ankraa`) ve gerçekten farklı iki şehir (`Istanbul`/`Ankara`).
 
 ```16-fuzzy.sql
-SELECT EDIT_DISTANCE('Istanbul','Istambul')             AS edit_dist,
-       EDIT_DISTANCE_SIMILARITY('Istanbul','Istambul')  AS edit_sim,
-       JARO_WINKLER_SIMILARITY('Ankara','Ankraa')       AS jw_sim;
+SELECT a, b,
+       EDIT_DISTANCE(a, b)            AS edit_dist,
+       EDIT_DISTANCE_SIMILARITY(a, b) AS edit_sim,
+       JARO_WINKLER_SIMILARITY(a, b)  AS jw_sim
+FROM (VALUES (N'Istanbul' COLLATE Latin1_General_100_CI_AS, N'Istambul' COLLATE Latin1_General_100_CI_AS),
+             (N'Ankara'   COLLATE Latin1_General_100_CI_AS, N'Ankraa'   COLLATE Latin1_General_100_CI_AS),
+             (N'Istanbul' COLLATE Latin1_General_100_CI_AS, N'Ankara'   COLLATE Latin1_General_100_CI_AS)) AS p(a, b);
 ```
+
+**CU11 (17.0.5065.9), `PREVIEW_FEATURES` kapalı, uyumluluk düzeyi 170:**
 
 ```out
-edit_dist  edit_sim  jw_sim
----------  --------  ------
-1          88        96
+a         b         edit_dist  edit_sim  jw_sim
+--------  --------  ---------  --------  ------
+Istanbul  Istambul  1          88        95
+Ankara    Ankraa    1          83        96
+Istanbul  Ankara    7          13        53
 ```
 
-`EDIT_DISTANCE` = gereken düzenleme (ekleme/silme/değiştirme) sayısı; `*_SIMILARITY` fonksiyonları 0-100 arası benzerlik döndürür.
+**CU8 (17.0.4075.5), `PREVIEW_FEATURES = ON`, uyumluluk düzeyi 170:**
+
+```out
+a         b         edit_dist  edit_sim  jw_sim
+--------  --------  ---------  --------  ------
+Istanbul  Istambul  1          88        95
+Ankara    Ankraa    2          67        96
+Istanbul  Ankara    7          13        36
+```
+
+Sütunları ayrı ayrı oku:
+
+- `edit_dist`, bir dizeyi ötekine çevirmek için gereken düzenleme sayısıdır (ekleme, silme, değiştirme, CU11'de yer değiştirme de). Küçük sayı yakın demektir.
+- `edit_sim`, aynı ölçünün 0 ile 100 arasındaki benzerlik karşılığıdır, 100 birebir aynı demektir.
+- `jw_sim`, Jaro-Winkler benzerliğidir (0 ile 100). Baştaki harfleri ortak olan dizelere ek ağırlık verir, kısa isim ve soyadlarında kullanışlıdır.
+
+Karar: `Istanbul`/`Istambul` tek düzenleme ve 88 puanla aynı şehrin yazım hatası gibi görünür. `Istanbul`/`Ankara` yedi düzenleme ve 13 puanla ayrı şehirdir. Eşik değeri (örneğin 80 ve üzeri) kendi verinde denenerek ayarlanır. Otomatik birleştirme yerine yüksek puanlı çiftleri insan onayına gönder.
+
+**Sürüme göre fark.** Microsoft sürüm notları fuzzy işlevlerinin CU11'de genel kullanıma geçtiğini söylüyor. Bunu iki motorda ölçtüm:
+
+| | RTM, CU7, CU8 | CU11 ve sonrası |
+|---|---|---|
+| Önizleme bayrağı | `PREVIEW_FEATURES = ON` gerekir. Kapalıyken `Msg 195` ("not a recognized built-in function name") | Gerekmez |
+| `SQL_*` collation'lı dize | Kabul edilir | Reddedilir, `Msg 9847`. Windows collation ver |
+| `Ankara`/`Ankraa` | 2 düzenleme, `edit_sim` 67 | 1 düzenleme (yer değiştirme tek sayılır), `edit_sim` 83 |
+| `Istanbul`/`Ankara`, `jw_sim` | 36 | 53 |
+
+Kitabın CU7 doğrulaması "önizleme açık" sütunuyla uyumludur. CU8 sütunu bizzat CU8 üzerinde alındı, RTM davranışı (önizleme kapalıyken `Msg 195`) ayrıca ölçülmüştü. CU9 ve CU10 ölçülmedi. Örnekteki `COLLATE Latin1_General_100_CI_AS`, her iki sürümde de çalışması için eklendi. Veritabanını baştan bir Windows collation ile (örneğin `Latin1_General_100_CI_AS`) kurarsan dizelere ayrıca collation vermen gerekmez.
 
 ## 4.5 Uzun süredir istenen küçük eklentiler
 
@@ -948,7 +987,7 @@ for row in cur.fetchall():
 - **Kaldırılan bileşenler (discontinued):** Data Quality Services, Master Data Services, **Synapse Link** (→ **Fabric Mirroring**), Purview access policies, **Web edition**. Bunlara bağımlı kod/iş akışın varsa göç planla.
 - **Kullanımdan kalkan (deprecated):** hot add CPU, lightweight pooling / fiber mode.
 - **Sürücü sürümleri:** Native vektör için `Microsoft.Data.SqlClient` 6.1+, EF Core 10, .NET 10 (`SqlDbType.Vector`).
-- **Önizleme → GA:** Vektör indeks / `VECTOR_SEARCH`, CES, fuzzy eşleşme kutu üründe önizleme; üretim kararını GA takvimine bağla, `PREVIEW_FEATURES` gerektiğini unutma.
+- **Önizleme → GA:** Vektör indeks / `VECTOR_SEARCH`, CES, fuzzy eşleşme kutu üründe önizleme (fuzzy eşleşme CU11'den itibaren genel kullanımda ve bayrak istemiyor). Üretim kararını GA takvimine ve kullandığın CU'ya bağla, önizleme özellikleri için `PREVIEW_FEATURES` gerektiğini unutma.
 - **Kutu vs bulut:** DiskANN "en güncel sürüm" indeks + `WITH APPROXIMATE` şu an yalnız Azure SQL DB / Fabric SQL; kutuda `VECTOR_SEARCH ... TOP_N` kullan.
 - **Ücretsiz geliştirme SKU'ları:** Standard Developer ve Enterprise Developer, tam özellikli, üretim-dışı lisans.
 
@@ -1112,7 +1151,7 @@ Sonuç: **chunk (canlı) → embed (gerçek model) → sakla (`vector`) → ara 
 
 # 14. Kaynakça
 
-Tüm özellik ve fonksiyon adları ile GA / önizleme durumları aşağıdaki birincil Microsoft kaynaklarından doğrulanmış; örnekler SQL Server 2025 (RTM-CU7, 17.0.4065.4) üzerinde çalıştırılmıştır.
+Tüm özellik ve fonksiyon adları ile GA / önizleme durumları aşağıdaki birincil Microsoft kaynaklarından doğrulanmış. Örnekler SQL Server 2025 (RTM-CU7, 17.0.4065.4) üzerinde çalıştırılmıştır. Fuzzy eşleşme örneği ayrıca CU8 (17.0.4075.5) ve CU11 (17.0.5065.9) üzerinde çalıştırıldı, sonuçlar Bölüm 4.4'te ayrıdır.
 
 - Microsoft Learn, What's New in SQL Server 2025 (17.x): https://learn.microsoft.com/en-us/sql/sql-server/what-s-new-in-sql-server-2025
 - CREATE EXTERNAL MODEL (T-SQL): https://learn.microsoft.com/en-us/sql/t-sql/statements/create-external-model-transact-sql

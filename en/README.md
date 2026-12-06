@@ -25,6 +25,8 @@ Microsoft SQL Server 2025 (RTM-CU7) - 17.0.4065.4 (X64)
 Enterprise Developer Edition (64-bit) on Linux (Ubuntu 24.04)
 ```
 
+> **Version note:** The outputs were taken on the RTM-CU7 build above. Preview status and some behavior change with cumulative updates (CU). The clearest example is fuzzy matching: it needs `PREVIEW_FEATURES = ON` on RTM, CU7 and CU8, it became generally available in CU11 according to the Microsoft release notes, and its results changed as well (see section 4.4).
+
 > **Why real output?** The syntax of preview features can diverge between the docs and a given build. By validating every example on a live engine, this book eliminates the "the docs said so but it didn't work" trap. Wherever the box product diverges from Azure SQL / Fabric, the difference is called out explicitly.
 
 ## 1.1 What changed: the 30-second summary
@@ -61,7 +63,7 @@ docker exec -it sqldev2025 /opt/mssql-tools18/bin/sqlcmd \
 
 ## 1.3 Enable preview features and the compatibility level
 
-Some features (vector index, CES, fuzzy matching, etc.) require a **database-scoped preview flag**. In addition, some new functions need **compatibility level 170** (such as `AI_GENERATE_CHUNKS`).
+Some features (vector index, CES, etc.) require a **database-scoped preview flag**. Fuzzy matching is in that group up to CU11 and needs no flag from CU11 on (see section 4.4). In addition, some new functions need **compatibility level 170** (such as `AI_GENERATE_CHUNKS`).
 
 ```sql
 CREATE DATABASE DevBook;
@@ -565,21 +567,58 @@ dev
 
 ## 4.4 Fuzzy (approximate) string matching
 
-For typo tolerance and record matching. These are preview features:
+Suppose the same customer is written differently in two systems: `Istanbul` in one and `Istambul` in the other. `=` does not match them and `LIKE` does not help. In record matching you need a measure that can say "these are probably the same city". The fuzzy functions give you that measure.
+
+The query below compares three pairs: two typos (`Istanbul`/`Istambul` and `Ankara`/`Ankraa`) and two genuinely different cities (`Istanbul`/`Ankara`).
 
 ```16-fuzzy.sql
-SELECT EDIT_DISTANCE('Istanbul','Istambul')             AS edit_dist,
-       EDIT_DISTANCE_SIMILARITY('Istanbul','Istambul')  AS edit_sim,
-       JARO_WINKLER_SIMILARITY('Ankara','Ankraa')       AS jw_sim;
+SELECT a, b,
+       EDIT_DISTANCE(a, b)            AS edit_dist,
+       EDIT_DISTANCE_SIMILARITY(a, b) AS edit_sim,
+       JARO_WINKLER_SIMILARITY(a, b)  AS jw_sim
+FROM (VALUES (N'Istanbul' COLLATE Latin1_General_100_CI_AS, N'Istambul' COLLATE Latin1_General_100_CI_AS),
+             (N'Ankara'   COLLATE Latin1_General_100_CI_AS, N'Ankraa'   COLLATE Latin1_General_100_CI_AS),
+             (N'Istanbul' COLLATE Latin1_General_100_CI_AS, N'Ankara'   COLLATE Latin1_General_100_CI_AS)) AS p(a, b);
 ```
+
+**CU11 (17.0.5065.9), `PREVIEW_FEATURES` off, compatibility level 170:**
 
 ```out
-edit_dist  edit_sim  jw_sim
----------  --------  ------
-1          88        96
+a         b         edit_dist  edit_sim  jw_sim
+--------  --------  ---------  --------  ------
+Istanbul  Istambul  1          88        95
+Ankara    Ankraa    1          83        96
+Istanbul  Ankara    7          13        53
 ```
 
-`EDIT_DISTANCE` = number of edits (insert/delete/substitute) required; the `*_SIMILARITY` functions return a 0-100 similarity.
+**CU8 (17.0.4075.5), `PREVIEW_FEATURES = ON`, compatibility level 170:**
+
+```out
+a         b         edit_dist  edit_sim  jw_sim
+--------  --------  ---------  --------  ------
+Istanbul  Istambul  1          88        95
+Ankara    Ankraa    2          67        96
+Istanbul  Ankara    7          13        36
+```
+
+Read the columns one at a time:
+
+- `edit_dist` is the number of edits needed to turn one string into the other (insert, delete, substitute, and on CU11 also transpose). A small number means close.
+- `edit_sim` is the same measure as a similarity from 0 to 100, where 100 means identical.
+- `jw_sim` is the Jaro-Winkler similarity (0 to 100). It gives extra weight to strings that share their first letters, which suits short first and last names.
+
+The decision: `Istanbul`/`Istambul` with one edit and a score of 88 looks like a typo of the same city. `Istanbul`/`Ankara` with seven edits and a score of 13 is a different city. The threshold (for example 80 and above) is tuned by trying it on your own data. Send high-scoring pairs to a human for approval instead of merging automatically.
+
+**Differences by build.** The Microsoft release notes say the fuzzy functions became generally available in CU11. I measured this on two engines:
+
+| | RTM, CU7, CU8 | CU11 and later |
+|---|---|---|
+| Preview flag | `PREVIEW_FEATURES = ON` required. When off, `Msg 195` ("not a recognized built-in function name") | Not required |
+| String with an `SQL_*` collation | Accepted | Rejected with `Msg 9847`. Supply a Windows collation |
+| `Ankara`/`Ankraa` | 2 edits, `edit_sim` 67 | 1 edit (a transposition counts once), `edit_sim` 83 |
+| `Istanbul`/`Ankara`, `jw_sim` | 36 | 53 |
+
+The book's CU7 validation matches the "preview on" column. The CU8 column was taken on CU8 itself, and the RTM behavior (`Msg 195` with preview off) had been measured separately. CU9 and CU10 were not measured. The `COLLATE Latin1_General_100_CI_AS` in the example is there so it runs on both builds. If you create the database with a Windows collation from the start (for example `Latin1_General_100_CI_AS`), you do not need to give the strings a collation.
 
 ## 4.5 Long-requested small additions
 
@@ -948,7 +987,7 @@ for row in cur.fetchall():
 - **Discontinued components:** Data Quality Services, Master Data Services, **Synapse Link** (→ **Fabric Mirroring**), Purview access policies, **Web edition**. If your code/workflow depends on these, plan a migration.
 - **Deprecated:** hot add CPU, lightweight pooling / fiber mode.
 - **Driver versions:** For native vectors, `Microsoft.Data.SqlClient` 6.1+, EF Core 10, .NET 10 (`SqlDbType.Vector`).
-- **Preview → GA:** Vector index / `VECTOR_SEARCH`, CES, fuzzy matching are preview on the box product; tie production decisions to the GA timeline and remember `PREVIEW_FEATURES` is required.
+- **Preview → GA:** Vector index / `VECTOR_SEARCH`, CES, fuzzy matching are preview on the box product (fuzzy matching is generally available from CU11 and needs no flag). Tie production decisions to the GA timeline and to the CU you run, and remember `PREVIEW_FEATURES` is required for preview features.
 - **Box vs cloud:** The DiskANN "latest version" index + `WITH APPROXIMATE` is currently only on Azure SQL DB / Fabric SQL; on the box use `VECTOR_SEARCH ... TOP_N`.
 - **Free development SKUs:** Standard Developer and Enterprise Developer, fully featured, non-production licenses.
 
@@ -1112,7 +1151,7 @@ The result: **chunk (live) → embed (real model) → store (`vector`) → searc
 
 # 14. References
 
-All feature and function names and their GA / preview status are verified against the primary Microsoft sources below; I executed the examples on SQL Server 2025 (RTM-CU7, 17.0.4065.4).
+All feature and function names and their GA / preview status are verified against the primary Microsoft sources below. I executed the examples on SQL Server 2025 (RTM-CU7, 17.0.4065.4). The fuzzy matching example was also run on CU8 (17.0.4075.5) and CU11 (17.0.5065.9), and the results are listed separately in section 4.4.
 
 - Microsoft Learn, What's New in SQL Server 2025 (17.x): https://learn.microsoft.com/en-us/sql/sql-server/what-s-new-in-sql-server-2025
 - CREATE EXTERNAL MODEL (T-SQL): https://learn.microsoft.com/en-us/sql/t-sql/statements/create-external-model-transact-sql
