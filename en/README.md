@@ -67,20 +67,26 @@ Some features (vector index, CES, fuzzy matching, etc.) require a **database-sco
 CREATE DATABASE DevBook;
 ALTER DATABASE DevBook SET COMPATIBILITY_LEVEL = 170;
 GO
+USE DevBook;
+GO
 -- Enable preview features (persisted on the database)
 ALTER DATABASE SCOPED CONFIGURATION SET PREVIEW_FEATURES = ON;
+GO
 ```
 
-Check:
+> **Note:** `PREVIEW_FEATURES` is a database-scoped setting and the command applies to the database you are connected to. If you skip `USE DevBook`, the setting stays off (`0`) in the database you just created and is switched on in whichever lab database you happen to be in. Run in `master`, the engine rejects it with `Msg 12122`.
+
+The check shows both the database name and the value:
 
 ```sql
-SELECT name, value FROM sys.database_scoped_configurations WHERE name = 'PREVIEW_FEATURES';
+SELECT DB_NAME() AS db, name, value
+FROM sys.database_scoped_configurations WHERE name = 'PREVIEW_FEATURES';
 ```
 
 ```out
-name              value
-----------------  -----
-PREVIEW_FEATURES  1
+db       name              value
+-------  ----------------  -----
+DevBook  PREVIEW_FEATURES  1
 ```
 
 ---
@@ -128,8 +134,26 @@ dims  basetype
 
 Finding nearest neighbors needs no index: `VECTOR_DISTANCE` + `ORDER BY` performs an **exact (kNN)** search. It works on small-medium sets and on every edition (box + Azure + Fabric).
 
+**Prepare the sample table first.** The queries in this section and the next use the `dbo.Articles` table. The script below creates 100 articles. The vectors are generated with `SIN` and `COS`, so each one points in a different direction and the values are the same on every run. If you followed section 1.3, `DevBook` is ready and the script runs in that database. It can be run again safely.
+
+```02-articles-table.sql
+USE DevBook;
+GO
+SET QUOTED_IDENTIFIER ON;
+DROP TABLE IF EXISTS dbo.Articles;
+GO
+CREATE TABLE dbo.Articles (id int PRIMARY KEY, title nvarchar(100), embedding vector(5));
+INSERT dbo.Articles (id, title, embedding)
+SELECT value, 'Article ' || value,
+       CAST(JSON_ARRAY(ROUND(SIN(value*0.7),4), ROUND(COS(value*0.7),4), ROUND(SIN(value*1.3),4),
+                       ROUND(COS(value*1.9),4), ROUND(SIN(value*2.3+1),4)) AS vector(5))
+FROM GENERATE_SERIES(1, 100);
+```
+
+I pass the vector of article 42 itself as the query vector, so the expected result is known in advance: the article itself comes first with a cosine distance of zero (`0` means the same direction, `2` the opposite direction). The next two rows come from the data, here articles 95 and 24.
+
 ```03-exact-knn.sql
-DECLARE @qv vector(5) = '[0.3,0.3,0.3,0.3,0.3]';
+DECLARE @qv vector(5) = (SELECT embedding FROM dbo.Articles WHERE id = 42);
 SELECT TOP (3) id, title, VECTOR_DISTANCE('cosine', embedding, @qv) AS dist
 FROM dbo.Articles
 ORDER BY dist;
@@ -137,11 +161,13 @@ ORDER BY dist;
 
 ```out
 id  title       dist
---  ----------  -------------------
-15  Article 15  0.09546583890914917
-30  Article 30  0.09546583890914917
-49  Article 49  0.09546583890914917
+--  ----------  --------------------
+42  Article 42  0.0
+95  Article 95  0.10849761962890625
+24  Article 24  0.15872138738632202
 ```
+
+> **Equal distances:** When two rows have the same distance, `ORDER BY dist` does not guarantee which comes first. If the result must be identical on every run, write `ORDER BY dist, id`. The data can set a trap too. If every vector points in the same direction (for example each row is `value * [0.01, 0.02, 0.03, 0.04, 0.05]`), all cosine distances are equal and the ordering tells you nothing. That is why the sample vectors point in different directions.
 
 **Field example: similar support tickets.** When a new support ticket arrives, finding similar tickets resolved in the past shortens resolution time. You keep each ticket's embedding in a `vector` column, embed the incoming ticket with the same model, and pull the nearest neighbors:
 
@@ -185,21 +211,14 @@ Msg 1934, Level 16: CREATE VECTOR INDEX failed because the following SET
 options have incorrect settings: 'QUOTED_IDENTIFIER'.
 ```
 
-The correct setup:
+The correct setup. We created the table in section 2.2 (a vector index needs at least 100 rows in the table, and it has 100), so here we only add the index:
 
 ```04-vector-index.sql
 SET QUOTED_IDENTIFIER ON;
-
--- At least 100 rows are required; the embeddings are generated for the example
-CREATE TABLE dbo.Articles (id int PRIMARY KEY, title nvarchar(100), embedding vector(5));
-INSERT dbo.Articles (id, title, embedding)
-SELECT value, 'Article ' || value,
-       CAST(JSON_ARRAY(value*0.01, value*0.02, value*0.03, value*0.04, value*0.05) AS vector(5))
-FROM GENERATE_SERIES(1, 100);
-
+GO
 CREATE VECTOR INDEX vec_idx ON dbo.Articles(embedding)
 WITH (METRIC = 'cosine', TYPE = 'diskann');
-
+GO
 SELECT name, type_desc FROM sys.vector_indexes;
 ```
 
@@ -221,7 +240,7 @@ On the box product you call **the `VECTOR_SEARCH` function with the `TOP_N` para
 
 ```05-vector-search-box.sql
 SET QUOTED_IDENTIFIER ON;
-DECLARE @qv vector(5) = '[0.3,0.3,0.3,0.3,0.3]';
+DECLARE @qv vector(5) = (SELECT embedding FROM dbo.Articles WHERE id = 42);
 
 SELECT t.id, t.title, s.distance
 FROM VECTOR_SEARCH(
@@ -234,12 +253,14 @@ ORDER BY s.distance;
 ```
 
 ```out
-id  title      distance
---  ---------  ---------------------
-1   Article 1  9.5465958118438721E-2
-2   Article 2  9.5465958118438721E-2
-3   Article 3  9.5465958118438721E-2
+id  title       distance
+--  ----------  --------------------
+42  Article 42  0.0
+95  Article 95  0.10849761962890625
+24  Article 24  0.15872138738632202
 ```
+
+On this small, evenly spread data set the approximate search returned the same three articles in the same order as the exact search in section 2.2. That is not a guarantee. On millions of rows ANN can miss some true neighbors, so for an important query compare the result with an exact search on a sample.
 
 > **On Azure SQL DB / Fabric SQL** the same query with a "latest version" index is written with `TOP (N) WITH APPROXIMATE` instead of `TOP_N`, and `ORDER BY` must be `distance` ASC only: `SELECT TOP (3) WITH APPROXIMATE t.id, s.distance FROM VECTOR_SEARCH(TABLE = ... AS t, COLUMN = ..., SIMILAR_TO = @qv, METRIC = 'cosine') AS s ORDER BY s.distance;`. Latest-version indexes also bring **full DML** (INSERT/UPDATE/DELETE) and **iterative filtering** (WHERE applied during the search); earlier indexes made the table read-only and applied filters after the search.
 
@@ -653,11 +674,38 @@ SELECT JSON_VALUE(@response, '$.result') AS result;
 
 ## 5.2 Automatic REST/GraphQL: Data API Builder (DAB)
 
-**Data API Builder** produces secure REST and GraphQL endpoints from your tables and views **without writing code**. A single JSON configuration is enough:
+**Data API Builder** produces secure REST and GraphQL endpoints from your tables and views **without writing code**. A single JSON configuration is enough, but it has to be complete and three prerequisites must be in place.
+
+1. The `dbo.Articles` table from section 2.2 must exist in `DevBook`.
+2. The DAB tool must be installed. I ran this section with **Data API Builder 2.1.7**, and I suggest you pin the version (.NET 10 is required):
+
+```bash
+dotnet tool install --global Microsoft.DataApiBuilder --version 2.1.7
+```
+
+3. The connection string must be in the `SQL_CONN` environment variable. The configuration file carries the variable name, not the password. Replace `<SA_PASSWORD>` with the password you set in section 1.2, and change the port if yours differs:
+
+```bash
+export SQL_CONN="Server=localhost,1433;Database=DevBook;User ID=sa;Password=<SA_PASSWORD>;TrustServerCertificate=true;Encrypt=true"
+```
+
+Now the full configuration. Save it as `dab-config.json` (the same file is in the repository at `samples/DataApiBuilder/dab-config.json`):
 
 ```20-dab-config.json
 {
-  "data-source": { "database-type": "mssql", "connection-string": "@env('SQL_CONN')" },
+  "$schema": "https://github.com/Azure/data-api-builder/releases/download/v2.1.7/dab.draft.schema.json",
+  "data-source": {
+    "database-type": "mssql",
+    "connection-string": "@env('SQL_CONN')"
+  },
+  "runtime": {
+    "rest": { "enabled": true, "path": "/api" },
+    "graphql": { "enabled": true, "path": "/graphql" },
+    "host": {
+      "mode": "development",
+      "authentication": { "provider": "Unauthenticated" }
+    }
+  },
   "entities": {
     "Article": {
       "source": "dbo.Articles",
@@ -670,12 +718,38 @@ SELECT JSON_VALUE(@response, '$.result') AS result;
 }
 ```
 
-Run: `dab start`. Now `GET /api/Article` (REST) and `/graphql` (GraphQL) are ready, with paging, filtering and row-level security. Ideal for frontend teams. I ran DAB against DevBook in the container; the real `GET /api/Article?$first=2` response (including the vector column):
+The `runtime` section is not optional. With a short configuration that has only `data-source` and `entities`, version 2.1.7 fails at startup with a `NullReferenceException` and the engine never comes up. The `development` mode in the `host` section is for local trials, use `production` in production. The `authenticated` role has write permissions defined, but in this example I only exercised anonymous reads and did not run the write paths.
 
-```out real DAB response: with no code written
-{ "value": [
-    { "id": 1, "title": "Article 1", "embedding": [0.01, 0.02, 0.03, 0.04, 0.05] },
-    { "id": 2, "title": "Article 2", "embedding": [0.02, 0.04, 0.06, 0.08, 0.10] } ] }
+Run DAB in the folder that holds `dab-config.json`. It looks for that name by default and listens on `http://localhost:5000`:
+
+```bash
+dab start
+```
+
+REST and GraphQL are now ready, with paging, filtering and row-level security. Ideal for frontend teams. I ran both requests against the `dbo.Articles` data above and both returned HTTP 200. The vectors of the first articles come from the `SIN` and `COS` formula in section 2.2.
+
+**REST:** `GET /api/Article?$first=2`
+
+```bash
+curl -s 'http://localhost:5000/api/Article?$first=2'
+```
+
+```out real DAB response: with no code written (vector column included)
+{"value":[{"id":1,"title":"Article 1","embedding":[6.4420003e-001,7.6480001e-001,9.6359998e-001,-3.2330000e-001,-1.5770000e-001]},{"id":2,"title":"Article 2","embedding":[9.8540002e-001,1.7000000e-001,5.1550001e-001,-7.9100001e-001,-6.3129997e-001]}],"nextLink":"http://localhost:5000/api/Article?$first=2&$after=W3siRW50aXR5TmFtZSI6IkFydGljbGUiLCJGaWVsZE5hbWUiOiJpZCIsIkZpZWxkVmFsdWUiOjIsIkRpcmVjdGlvbiI6MH1d"}
+```
+
+The `nextLink` in the response is used to fetch the next page. In DAB's REST output the vector components come in scientific notation such as `6.4420003e-001`. The value is the same as `0.6442`, the difference comes from float32 rounding.
+
+**GraphQL:** the `articles(first: 2)` query. The query name is the plural of the `Article` entity.
+
+```bash
+curl -s -H "Content-Type: application/json" \
+  -d '{"query":"{ articles(first: 2) { items { id title embedding } } }"}' \
+  http://localhost:5000/graphql
+```
+
+```out real DAB response (GraphQL)
+{"data":{"articles":{"items":[{"id":1,"title":"Article 1","embedding":[0.6442,0.7648,0.9636,-0.3233,-0.1577]},{"id":2,"title":"Article 2","embedding":[0.9854,0.17,0.5155,-0.791,-0.6313]}]}}}
 ```
 
 ## 5.3 For AI agents: SQL MCP Server

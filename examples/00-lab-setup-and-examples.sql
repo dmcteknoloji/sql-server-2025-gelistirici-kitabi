@@ -20,6 +20,10 @@ USE DevBook;
 GO
 ALTER DATABASE SCOPED CONFIGURATION SET PREVIEW_FEATURES = ON;
 GO
+-- Kontrol: hangi veritabaninda hangi deger / which database, which value
+SELECT DB_NAME() AS db, name, value
+FROM sys.database_scoped_configurations WHERE name = 'PREVIEW_FEATURES';
+GO
 SET QUOTED_IDENTIFIER ON;   -- CREATE VECTOR INDEX bunu ister / required for vector index
 GO
 
@@ -38,23 +42,30 @@ GO
 ------------------------------------------------------------------------------
 -- 2) Vektör tablosu + DiskANN indeks + arama / Vector table + index + search
 ------------------------------------------------------------------------------
+SET QUOTED_IDENTIFIER ON;
 DROP TABLE IF EXISTS dbo.Articles;
+GO
+-- GO sart: eski tabloda vektor indeks varsa INSERT ayni batch'te derlenemez (Msg 42231)
 CREATE TABLE dbo.Articles (id int PRIMARY KEY, title nvarchar(100), embedding vector(5));
+-- SIN/COS ile her satir farkli yone bakar, her calistirmada ayni degerler cikar
+-- Each row points in a different direction, the values are identical on every run
 INSERT dbo.Articles (id, title, embedding)
 SELECT value, 'Article ' || value,
-       CAST(JSON_ARRAY(value*0.01, value*0.02, value*0.03, value*0.04, value*0.05) AS vector(5))
+       CAST(JSON_ARRAY(ROUND(SIN(value*0.7),4), ROUND(COS(value*0.7),4), ROUND(SIN(value*1.3),4),
+                       ROUND(COS(value*1.9),4), ROUND(SIN(value*2.3+1),4)) AS vector(5))
 FROM GENERATE_SERIES(1, 100);
+GO
+-- Exact (kNN) : her yerde calisir / works everywhere.
+-- Sorgu vektoru Article 42'nin kendisi, beklenen siralama 42, 95, 24 / expected order 42, 95, 24
+DECLARE @qv vector(5) = (SELECT embedding FROM dbo.Articles WHERE id = 42);
+SELECT TOP (3) id, title, VECTOR_DISTANCE('cosine', embedding, @qv) AS dist
+FROM dbo.Articles ORDER BY dist, id;
 GO
 CREATE VECTOR INDEX vec_idx ON dbo.Articles(embedding) WITH (METRIC = 'cosine', TYPE = 'diskann');
 GO
--- Exact (kNN) : her yerde çalışır / works everywhere:
-DECLARE @qv vector(5) = '[0.3,0.3,0.3,0.3,0.3]';
-SELECT TOP (3) id, title, VECTOR_DISTANCE('cosine', embedding, @qv) AS dist
-FROM dbo.Articles ORDER BY dist;
-GO
 -- Approximate (ANN) : SQL Server 2025 kutu sözdizimi (TOP_N) / box syntax:
 --   Tablo kolonları t alias'ı, distance s alias'ı / table cols via t, distance via s
-DECLARE @qv vector(5) = '[0.3,0.3,0.3,0.3,0.3]';
+DECLARE @qv vector(5) = (SELECT embedding FROM dbo.Articles WHERE id = 42);
 SELECT t.id, t.title, s.distance
 FROM VECTOR_SEARCH(TABLE = dbo.Articles AS t, COLUMN = embedding,
                    SIMILAR_TO = @qv, METRIC = 'cosine', TOP_N = 3) AS s
@@ -105,10 +116,12 @@ SELECT REGEXP_REPLACE('  çok   fazla    boşluk ','\s+',' ') AS normalized,
 SELECT email FROM (VALUES('gecerli@x.com'),('gecersiz@@')) c(email)
 WHERE NOT REGEXP_LIKE(email,'^[\w.+-]+@[\w-]+\.[\w.-]+$');
 SELECT value FROM REGEXP_SPLIT_TO_TABLE('sql,server;2025|dev','[,;|]');
--- Fuzzy (önizleme / preview):
-SELECT EDIT_DISTANCE('Istanbul','Istambul') AS edit_dist,
-       EDIT_DISTANCE_SIMILARITY('Istanbul','Istambul') AS edit_sim,
-       JARO_WINKLER_SIMILARITY('Ankara','Ankraa') AS jw_sim;
+-- Fuzzy: RTM ve CU8'de onizleme (PREVIEW_FEATURES = ON), CU11'de onizleme gerekmez.
+-- CU11 SQL_* collation'i reddeder (Msg 9847), bu yuzden Windows collation verilir.
+-- Fuzzy: preview on RTM and CU8, no preview flag on CU11. CU11 rejects SQL_* collations (Msg 9847).
+SELECT EDIT_DISTANCE('Istanbul' COLLATE Latin1_General_100_CI_AS, 'Istambul' COLLATE Latin1_General_100_CI_AS) AS edit_dist,
+       EDIT_DISTANCE_SIMILARITY('Istanbul' COLLATE Latin1_General_100_CI_AS, 'Istambul' COLLATE Latin1_General_100_CI_AS) AS edit_sim,
+       JARO_WINKLER_SIMILARITY('Ankara' COLLATE Latin1_General_100_CI_AS, 'Ankraa' COLLATE Latin1_General_100_CI_AS) AS jw_sim;
 GO
 
 ------------------------------------------------------------------------------
