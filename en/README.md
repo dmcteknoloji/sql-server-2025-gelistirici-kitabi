@@ -850,7 +850,7 @@ Updatable ledger tables also exist, they keep history via system-versioning and 
 
 ## 7.6 Always Encrypted: not even the DBA can read it (live, local)
 
-With Always Encrypted, data is encrypted **on the client**; the server, including the DBA, only ever sees ciphertext, and the key never lives on the server. I set this up **fully locally** (with no Azure or Windows certificate store): a self-signed RSA certificate as the Column Master Key, and a **custom key store provider** (`SqlColumnEncryptionKeyStoreProvider`) in `Microsoft.Data.SqlClient`. The full, compiling code: `samples/AlwaysEncryptedDemo`.
+With Always Encrypted, data is encrypted **on the client**; the server, including the DBA, only ever sees ciphertext, and the key never lives on the server. I set this up **fully locally** (with no Azure or Windows certificate store): a self-signed RSA certificate as the Column Master Key, and a **custom key store provider** (`SqlColumnEncryptionKeyStoreProvider`) in `Microsoft.Data.SqlClient`. The full, compiling code: `samples/AlwaysEncryptedDemo`. The sample can be run again safely: a normal run does not delete the existing table, rows or keys. To start over you have to run `dotnet run -- --reset`.
 
 ```31-always-encrypted.sql
 CREATE COLUMN MASTER KEY CMK1 WITH (KEY_STORE_PROVIDER_NAME='DMC_LOCAL', KEY_PATH='local/dmc-cmk');
