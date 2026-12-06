@@ -2,7 +2,7 @@
 
 [![Oku / Read online](https://img.shields.io/badge/%F0%9F%93%96_oku-online-0a6b73?style=flat-square)](https://dmcteknoloji.github.io/sql-server-2025-gelistirici-kitabi/)
 [![Verify examples](https://github.com/dmcteknoloji/sql-server-2025-gelistirici-kitabi/actions/workflows/verify-examples.yml/badge.svg)](https://github.com/dmcteknoloji/sql-server-2025-gelistirici-kitabi/actions/workflows/verify-examples.yml)
-[![License: CC BY 4.0](https://img.shields.io/badge/License-CC%20BY%204.0-lightgrey.svg?style=flat-square)](LICENSE)
+[![License: CC BY 4.0 + MIT](https://img.shields.io/badge/License-CC%20BY%204.0%20%2B%20MIT-lightgrey.svg?style=flat-square)](LICENSE)
 
 > **Yazılım geliştiriciler, yazılım uzmanları ve SQL developer'lar için** SQL Server 2025 e-book'u.
 > An SQL Server 2025 ebook **for software developers, software specialists and SQL developers.**
@@ -151,8 +151,8 @@ Temizlik / Cleanup: `docker rm -f sqldev2025`
 
 ## 📄 Lisans / License
 
-İçerik **CC BY 4.0** ile lisanslanmıştır; koddaki örnekler serbestçe kullanılabilir. Bkz. [LICENSE](LICENSE).
-Content is licensed under **CC BY 4.0**; the code examples are free to use. See [LICENSE](LICENSE).
+Kitap metni **CC BY 4.0**, [`examples/`](examples/) ve [`samples/`](samples/) altındaki kod **MIT** lisansıyla sunulur. Bkz. [LICENSE](LICENSE).
+The book text is licensed under **CC BY 4.0**, and the code in [`examples/`](examples/) and [`samples/`](samples/) under the **MIT** license. See [LICENSE](LICENSE).
 
 © DMC Bilgi Teknolojileri, [dmcteknoloji.com](https://dmcteknoloji.com)
 
