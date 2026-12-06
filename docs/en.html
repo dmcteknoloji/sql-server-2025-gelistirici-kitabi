@@ -1,4 +1,4 @@
-<!doctype html><html lang="tr"><head><meta charset="utf-8"><title>SQL Server 2025 for Developers</title><style>
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>SQL Server 2025 for Developers</title><style>
 @page { size: A4; margin: 17mm 15mm 16mm; }
 * { box-sizing: border-box; }
 html { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
@@ -37,6 +37,15 @@ hr { border:0; border-top:1px solid #c8d2d8; margin:16px 0; }
 figure.img { margin:12px 0; text-align:center; page-break-inside:avoid; }
 figure.img img { max-width:96%; height:auto; }
 figure.img figcaption { font-size:8.6pt; color:#6e7c88; font-style:italic; margin-top:4px; }
+
+@media screen and (max-width: 700px) {
+  body { padding: 0 14px; overflow-wrap: break-word; }
+  .cover { padding-top: 24mm; }
+  .cover .t { font-size: 24pt; }
+  table { display: block; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  pre { overflow-x: auto; }
+  figure.img img { max-width: 100%; }
+}
 </style></head><body><div class="cover"><img src="brand/dmc-logo.png" alt="DMC" style="height:64px;margin-bottom:26px"><div class="kick">SQL SERVER 2025</div><div class="t">SQL Server 2025 for Developers</div><div class="s">Vector, JSON, RegEx and AI · an illustrated, hands-on developer guide</div><div class="rule"></div><div class="m">Çağlar Özenç · caglarozenc.com · DMC Bilgi Teknolojileri · 2026</div></div><h1 class="first">Preface</h1>
 <p>When SQL Server 2025 shipped, what I most wanted to know was what actually changes in a developer's day behind the marketing headlines. Having lived with SQL Server for years, I know that "a new version is out" usually means "a few new flags, a few gotchas, and a lot of fine detail."</p>
 <p>I wrote this book to live through that fine detail once, myself, and write it down. I ran nearly every example on a live SQL Server 2025 instance and marked, one by one, the places where the docs and the build diverge, or where a feature behaves differently on the box product versus the cloud. My goal is that you don't fall into the same traps after me.</p>
@@ -55,7 +64,7 @@ Enterprise Developer Edition (64-bit) on Linux (Ubuntu 24.04)</code></pre>
 <h2>1.1 What changed: the 30-second summary</h2>
 <p>SQL Server 2025 (version <strong>17.x</strong>) is the broadest engine release since 2016. From a developer's point of view, the highlights are:</p>
 <ul><li><strong>Built-in vector type and vector search</strong>: for RAG / semantic search, with no separate vector database.</li><li><strong>A real `json` data type</strong>: the era of storing JSON inside <code>nvarchar(max)</code> is over.</li><li><strong>RegEx inside the language</strong>: pattern matching, extraction and validation without CLR.</li><li><strong>Application integration</strong>: REST calls from T-SQL, automatic REST/GraphQL (Data API Builder), an MCP server for AI agents, change streaming to Event Hubs (CES).</li><li><strong>Concurrency</strong>: Optimized Locking radically reduces blocking and lock memory.</li><li><strong>Free developer editions</strong>: Standard Developer and Enterprise Developer.</li></ul>
-<figure class="img"><img src="assets/fig-platform.png" alt=""><figcaption>Figure 1: The database is now an AI application platform</figcaption></figure>
+<figure class="img"><img src="assets/fig-platform.png" alt="SQL Server 2025 (17.x) in the center with six capabilities feeding into it: Vector and AI (vector, VECTOR_SEARCH), Native JSON (json, OPENJSON), RegEx (REGEXP_LIKE and others), REST / DAB (automatic API), MCP Server (AI agents) and CES (Event Hubs stream). The labels inside the image are in Turkish."><figcaption>Figure 1: The database is now an AI application platform</figcaption></figure>
 <h2>1.2 Set up the environment in 60 seconds with Docker</h2>
 <p>The command I used to set up my lab; the same one works for you:</p>
 <div class="cap">» bash</div>
@@ -141,7 +150,7 @@ PREVIEW_FEATURES  1</code></pre>
 <p>The performance-themed ticket returned the two performance tickets, not the connection or backup ones. In reality you use <code>vector(384)</code>/<code>vector(1536)</code> from an embedding model instead of <code>vector(3)</code> (see Chapter 11.4).</p>
 <h2>2.3 Approximate (ANN) search: the DiskANN vector index</h2>
 <p>On millions of rows an exact scan is expensive. A <strong>DiskANN</strong>-based vector index makes it scalable with approximate nearest neighbor (ANN) search.</p>
-<figure class="img"><img src="assets/fig-ann.png" alt=""><figcaption>Figure 2: Exact (kNN) compares against every row; DiskANN (ANN) hops across a graph with far fewer comparisons</figcaption></figure>
+<figure class="img"><img src="assets/fig-ann.png" alt="Two-panel comparison. Left, Exact (kNN), VECTOR_DISTANCE with ORDER BY: the query point is compared against every row, O(n). Right, Approximate (DiskANN), CREATE VECTOR INDEX with VECTOR_SEARCH: it hops across a graph and makes very few comparisons. Footnote: the syntax is TOP_N on the box product and TOP (N) WITH APPROXIMATE on Azure SQL and Fabric. The labels inside the image are in Turkish."><figcaption>Figure 2: Exact (kNN) compares against every row; DiskANN (ANN) hops across a graph with far fewer comparisons</figcaption></figure>
 <p>While trying it I hit four practical traps, in order:</p>
 <p><strong>Trap 1, the preview flag.</strong> The vector index + <code>VECTOR_SEARCH</code> is in preview on the box product: <code>PREVIEW_FEATURES = ON</code> is required (not needed on Azure SQL DB / Fabric SQL).</p>
 <p><strong>Trap 2, `SET QUOTED_IDENTIFIER ON`.</strong> If this option is off, index creation fails with <strong>Msg 1934</strong> (it is off by default in sqlcmd; on in SSMS):</p>
@@ -191,7 +200,7 @@ vec_idx  VECTOR</code></pre>
 2   Article 2  9.5465958118438721E-2
 3   Article 3  9.5465958118438721E-2</code></pre>
 <blockquote><p><strong>On Azure SQL DB / Fabric SQL</strong> the same query with a "latest version" index is written with <code>TOP (N) WITH APPROXIMATE</code> instead of <code>TOP_N</code>, and <code>ORDER BY</code> must be <code>distance</code> ASC only: <code>SELECT TOP (3) WITH APPROXIMATE t.id, s.distance FROM VECTOR_SEARCH(TABLE = ... AS t, COLUMN = ..., SIMILAR_TO = @qv, METRIC = 'cosine') AS s ORDER BY s.distance;</code>. Latest-version indexes also bring <strong>full DML</strong> (INSERT/UPDATE/DELETE) and <strong>iterative filtering</strong> (WHERE applied during the search); earlier indexes made the table read-only and applied filters after the search.</p></blockquote>
-<figure class="img"><img src="assets/fig-boxcloud.png" alt=""><figcaption>Figure 3: The same `VECTOR_SEARCH`: `TOP_N` on the box, `TOP (N) WITH APPROXIMATE` on Azure SQL/Fabric</figcaption></figure>
+<figure class="img"><img src="assets/fig-boxcloud.png" alt="Vector search, box product versus cloud. SQL Server 2025 (box): VECTOR_SEARCH(TABLE=t AS x, ..., METRIC='cosine', TOP_N = 5). Azure SQL DB and Fabric: SELECT TOP (5) WITH APPROXIMATE FROM VECTOR_SEARCH(...) ORDER BY distance. The labels inside the image are in Turkish."><figcaption>Figure 3: The same `VECTOR_SEARCH`: `TOP_N` on the box, `TOP (N) WITH APPROXIMATE` on Azure SQL/Fabric</figcaption></figure>
 <h2>2.4 Generate embeddings inside the database</h2>
 <p><code>CREATE EXTERNAL MODEL</code> defines an AI inference endpoint (Azure OpenAI, OpenAI, Ollama, ONNX Runtime) as a database object; <code>AI_GENERATE_EMBEDDINGS</code> generates embeddings with that model. With Managed Identity you authenticate <strong>without storing any key</strong>.</p>
 <div class="cap">» 06-external-model.sql</div>
@@ -263,7 +272,7 @@ SQL Server 2025 brings bu   1            25
 ilt-in vector and JSON fo   2            25
 r developers.               3            13</code></pre>
 <p>With <code>OVERLAP</code> (a percentage 0-50) you overlap consecutive chunks to improve retrieval accuracy. The full RAG flow: <code>AI_GENERATE_CHUNKS</code> → <code>AI_GENERATE_EMBEDDINGS</code> → <code>INSERT</code> into a <code>vector(1536)</code> column → <code>VECTOR_DISTANCE</code>/<code>VECTOR_SEARCH</code> against the query vector.</p>
-<figure class="img"><img src="assets/fig-rag.png" alt=""><figcaption>Figure 4: The end-to-end RAG pipeline, entirely inside the database</figcaption></figure>
+<figure class="img"><img src="assets/fig-rag.png" alt="Five-step pipeline from left to right: Document / Text (nvarchar(max)), Chunk (AI_GENERATE_CHUNKS), Embed (AI_GENERATE_EMBEDDINGS), Store (vector(1536)), Search (VECTOR_SEARCH). Footnote: user question, embedding, nearest chunks, context for the LLM (RAG). The labels inside the image are in Turkish."><figcaption>Figure 4: The end-to-end RAG pipeline, entirely inside the database</figcaption></figure>
 <h2>2.6 Application side: .NET and EF Core</h2>
 <p>Native vectors travel over TDS with <strong>`Microsoft.Data.SqlClient` 6.1.0+</strong>; the <code>SqlVector&lt;float&gt;</code> type was added. <strong>.NET 10</strong> adds the <code>SqlDbType.Vector</code> enumeration. For older clients, SQL Server exposes vectors as <code>varchar(max)</code> to preserve backward compatibility.</p>
 <p><strong>EF Core 10</strong> fully supports vectors and <code>VECTOR_DISTANCE</code> (only on SQL Server 2025+):</p>
@@ -279,7 +288,7 @@ r developers.               3            13</code></pre>
 <blockquote><p><strong>Note:</strong> Starting with EF Core 11, vector properties are <strong>not loaded by default</strong> in a query because they are large, you select them explicitly when needed. With Dapper too, <code>SqlVector&lt;float&gt;</code> binds directly as a parameter.</p></blockquote>
 <h2>2.7 Exact or ANN?: a live measurement</h2>
 <p>Decisions need real numbers. I ran the same query 5 times each, exact (no index) and DiskANN ANN (<code>VECTOR_SEARCH</code>), over a <strong>100,000-row, 16-dimension</strong> table (warm cache):</p>
-<figure class="img"><img src="assets/fig-perf.png" alt=""><figcaption>Figure 5: Exact kNN ~13 ms, DiskANN ANN ~5 ms (100,000 rows, 16 dims; my own measurement)</figcaption></figure>
+<figure class="img"><img src="assets/fig-perf.png" alt="Bar chart of query time (100,000 rows, 16 dimensions, warm cache). Exact (kNN) about 13 ms, Approximate (DiskANN) about 5 ms. Footnote: roughly 3 times faster, and the gap grows with row count and dimensions. The labels inside the image are in Turkish."><figcaption>Figure 5: Exact kNN ~13 ms, DiskANN ANN ~5 ms (100,000 rows, 16 dims; my own measurement)</figcaption></figure>
 <ul><li><strong>Exact (kNN):</strong> ~11-14 ms (median ~13 ms). Every query compares against all rows: O(n).</li><li><strong>ANN (DiskANN):</strong> ~4-5 ms (some warm calls &lt;1 ms). It hops across a graph.</li></ul>
 <p>At this scale ANN is <strong>~3× faster</strong>; the real payoff grows <strong>with row count and dimensionality</strong> (with millions of rows at 768/1536 dims the gap becomes far larger). <strong>Rule of thumb:</strong> up to a few hundred thousand rows and modest latency needs, exact is enough and simpler; beyond that, move to a DiskANN index. ANN is <em>approximate</em>, if you need 100% precision, use exact.</p>
 <blockquote><p><strong>Box-product note:</strong> This ANN measurement used the box-product <code>VECTOR_SEARCH ... TOP_N</code> syntax; it needs <code>PREVIEW_FEATURES = ON</code> and <code>SET QUOTED_IDENTIFIER ON</code> (see Chapter 10, Troubleshooting).</p></blockquote>
@@ -485,7 +494,7 @@ growth    1.386000</code></pre>
 <p>The <strong>SQL MCP Server</strong> (via Data API Builder) lets custom or Foundry AI agents connect to the database in a <strong>secure, governed</strong> way. Tools like GitHub Copilot and Cursor can reason over the schema and data through MCP. Azure SQL Hyperscale also exposes a direct SQL MCP endpoint.</p>
 <h2>5.4 Event streaming: Change Event Streaming (CES)</h2>
 <p>CES publishes DML changes (insert/update/delete), <strong>with schema plus old/new values</strong>, near real time to <strong>Azure Event Hubs</strong>. Format: <strong>CloudEvent</strong> (JSON or Avro Binary). It is the event-driven successor to CDC, for keeping microservices, cache invalidation and search indexing in sync with data.</p>
-<figure class="img"><img src="assets/fig-ces.png" alt=""><figcaption>Figure 6: Change streaming, DML → CES → Event Hubs (CloudEvent) → consumers</figcaption></figure>
+<figure class="img"><img src="assets/fig-ces.png" alt="Flow diagram: SQL Server 2025 (INSERT, UPDATE, DELETE), then CES (capture changes), then Azure Event Hubs (CloudEvent, JSON or Avro), then two consumers: Microservices, and Search index or Cache. The labels inside the image are in Turkish."><figcaption>Figure 6: Change streaming, DML → CES → Event Hubs (CloudEvent) → consumers</figcaption></figure>
 <p><strong>Field example: keep search and cache in sync with data.</strong> When an order is updated, CES publishes the change to Event Hubs as a CloudEvent; a consumer microservice picks up the event and refreshes the search index and cache. That solves the "the database was written but the search results/cache are stale" problem without a polling job or extra code on the application side.</p>
 <blockquote><p>CES is a <strong>preview</strong> feature (<code>PREVIEW_FEATURES</code>). Upgrade note: the old <strong>Synapse Link</strong> was removed; the new path for analytical replication is <strong>Fabric Mirroring</strong> (see Chapter 8).</p></blockquote>
 <hr>
@@ -493,7 +502,7 @@ growth    1.386000</code></pre>
 <p>The engine improvements that most affect a developer's daily life.</p>
 <h2>6.1 Optimized Locking</h2>
 <p><strong>Optimized Locking</strong> radically reduces lock memory and blocking. Two mechanisms: <strong>Lock After Qualification (LAQ)</strong> (a row is locked only after it qualifies) and <strong>Transaction-ID (TID) locking</strong>. The result: lock escalation is largely eliminated, with far less blocking under high-concurrency OLTP.</p>
-<figure class="img"><img src="assets/fig-locking.png" alt=""><figcaption>Figure 7: Traditional locking locks the whole page/table; Optimized Locking locks only the qualifying row</figcaption></figure>
+<figure class="img"><img src="assets/fig-locking.png" alt="Two panels. Traditional locking: all four rows are locked, the whole page or table is locked (escalation). Optimized Locking (LAQ): only the one qualifying row is locked, the other three stay free. Footnote: prerequisite is Accelerated Database Recovery (ADR) and RCSI, result is less blocking. The labels inside the image are in Turkish."><figcaption>Figure 7: Traditional locking locks the whole page/table; Optimized Locking locks only the qualifying row</figcaption></figure>
 <p>The prerequisite is <strong>Accelerated Database Recovery (ADR)</strong>; it works best with <strong>RCSI</strong>:</p>
 <div class="cap">» 21-optimized-locking.sql</div>
 <pre><code><span class="tk-k">ALTER</span> <span class="tk-k">DATABASE</span> DevBook <span class="tk-k">SET</span> ACCELERATED_DATABASE_RECOVERY = <span class="tk-k">ON</span>;
@@ -546,7 +555,7 @@ HotCounter  1                    SCHEMA_AND_DATA</code></pre>
 <p>Even the new RegEx/JSON functions do not excuse building queries by string concatenation. Always use parameterized commands (<code>SqlParameter</code>, EF Core, Dapper parameterize automatically). If dynamic SQL is unavoidable, use <code>sp_executesql</code> + parameters.</p>
 <h2>7.2 Protect data layer by layer</h2>
 <table><thead><tr><th>Layer</th><th>Tool</th><th>When</th></tr></thead><tbody><tr><td>Encryption in use</td><td>Always Encrypted (+ secure enclaves)</td><td>Even the DBA must not see it; equality-plus queries with enclaves</td></tr><tr><td>Row isolation</td><td>Row-Level Security (RLS)</td><td>Tenant separation in multi-tenant apps</td></tr><tr><td>Masking</td><td>Dynamic Data Masking (DDM)</td><td>Hide PII in the UI</td></tr><tr><td>Tamper evidence</td><td>Ledger</td><td>Cryptographic verifiability / compliance</td></tr><tr><td>Bulk encryption</td><td>TDE + AKV/Managed HSM</td><td>Encrypted data at rest</td></tr></tbody></table>
-<figure class="img"><img src="assets/fig-security.png" alt=""><figcaption>Figure 8: Defense in depth: each layer from transport to disk adds a distinct safeguard</figcaption></figure>
+<figure class="img"><img src="assets/fig-security.png" alt="Six-layer defense in depth, outside to inside: Transport (TLS 1.3 and TDS 8.0), Identity (Entra and Managed Identity), Row (Row-Level Security), Column (Dynamic Data Masking, with an asterisk footnote), In use (Always Encrypted), At rest (TDE and AKV or HSM). Asterisk footnote: masking is not authorization. The footnote is cut off at the right edge of the image and reads "maskeleme ≠ yetkile" there. The labels inside the image are in Turkish."><figcaption>Figure 8: Defense in depth: each layer from transport to disk adds a distinct safeguard</figcaption></figure>
 <h2>7.3 RLS + DDM: a live example and an important caveat</h2>
 <div class="cap">» 23-rls-ddm.sql</div>
 <pre><code><span class="tk-k">CREATE</span> <span class="tk-k">TABLE</span> dbo.Customers (
