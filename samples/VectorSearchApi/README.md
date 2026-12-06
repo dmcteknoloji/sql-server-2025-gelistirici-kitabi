@@ -15,11 +15,12 @@ docker exec sqldev2025 /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P '<SA_
 
 ## Çalıştırma
 
-Yine depo kök dizininden. `<SA_PAROLASI>` yerine kendi parolanı yaz, port hızlı başlangıçta yayınladığın
-portla aynı olmalı:
+Yine depo kök dizininden. API ana makinede çalıştığı için konteynerin portu yayınlanmış olmalı. Kök
+README'deki hızlı başlangıcın 5. adımına göre konteyneri `-p 14330:1433` ile başlat. `<SA_PAROLASI>`
+yerine kendi parolanı yaz:
 
 ```bash
-export SQL_CONN="Server=localhost,1433;Database=DevBook;User Id=sa;Password=<SA_PAROLASI>;Encrypt=True;TrustServerCertificate=True"
+export SQL_CONN="Server=localhost,14330;Database=DevBook;User Id=sa;Password=<SA_PAROLASI>;Encrypt=True;TrustServerCertificate=True"
 dotnet run --project samples/VectorSearchApi --urls http://localhost:5080
 ```
 
