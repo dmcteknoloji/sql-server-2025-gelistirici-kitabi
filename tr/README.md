@@ -44,20 +44,39 @@ SQL Server 2025 (sürüm **17.x**), 2016'dan bu yana en geniş motor sürümü. 
 
 ## 1.2 Ortamı Docker ile 60 saniyede kur
 
-Bu kitabı hazırlarken kullandığım komut; sende de aynısı çalışır:
+Bu kitabı hazırlarken kullandığım akış; sende de aynısı çalışır. Konteyner ana makinede port yayınlamaz, bu yüzden dolu bir 1433 portuyla çakışmaz. Önce parolanı bir ortam değişkenine al (büyük harf, küçük harf, rakam ve simge içermeli, en az 8 karakter), sonra konteyneri başlat:
 
 ```bash
-docker run -e "ACCEPT_EULA=Y" -e "MSSQL_SA_PASSWORD=Guclu#Parola1" \
-  -e "MSSQL_PID=Developer" -p 1433:1433 --name sqldev2025 -d \
+read -rsp "SA parolasi: " SA_PASSWORD; export SA_PASSWORD; echo
+
+docker run -e "ACCEPT_EULA=Y" -e "MSSQL_SA_PASSWORD=$SA_PASSWORD" \
+  -e "MSSQL_PID=Developer" --name sqldev2025 -d \
   mcr.microsoft.com/mssql/server:2025-latest
 ```
 
-Bağlanmak için `sqlcmd` (18+), **SSMS 21**, **VS Code mssql eklentisi** veya Azure Data Studio kullanabilirsin. Konteynerin içinden hızlı test:
+Konteyner başlar başlamaz bağlantı kabul etmez. `SELECT 1` ile yoklayıp hazır olunca devam et (en çok 150 saniye):
 
 ```bash
-docker exec -it sqldev2025 /opt/mssql-tools18/bin/sqlcmd \
-  -S localhost -U sa -P 'Guclu#Parola1' -C -No -Q "SELECT @@VERSION"
+ready=0
+for i in $(seq 1 30); do
+  if docker exec sqldev2025 /opt/mssql-tools18/bin/sqlcmd \
+       -S localhost -U sa -P "$SA_PASSWORD" -C -No -b -Q "SELECT 1" >/dev/null 2>&1; then
+    ready=1; break
+  fi
+  sleep 5
+done
+[ "$ready" = 1 ] && echo "SQL Server hazir" \
+  || echo "HATA: 150 sn icinde hazir olmadi. Bak: docker logs sqldev2025"
 ```
+
+Bağlanmak için `sqlcmd` (18+), **SSMS 21**, **VS Code mssql eklentisi** veya Azure Data Studio kullanabilirsin. Konteynerin içinden hızlı test (`-b`, bir SQL hatasında `sqlcmd`'nin sıfır dışı kodla çıkmasını sağlar, `-it` yok, böylece betikte ve CI'da da çalışır):
+
+```bash
+docker exec sqldev2025 /opt/mssql-tools18/bin/sqlcmd \
+  -S localhost -U sa -P "$SA_PASSWORD" -C -No -b -Q "SELECT @@VERSION"
+```
+
+Ana makineden bağlanman gerekiyorsa (.NET örnekleri, SSMS) konteyneri `docker run` komutuna `-p 14330:1433` ekleyerek başlat. 1433 yerine boş bir port seç, bağlantı dizesinde `Server=localhost,14330` yaz.
 
 > **Not:** `-C -No` = sunucu sertifikasına güven + şifrelemeyi zorlama. Üretimde geçerli bir sertifika kullan; SQL Server 2025 aktarımda **TLS 1.3 + TDS 8.0**'ı destekler.
 
@@ -722,10 +741,10 @@ SELECT JSON_VALUE(@response, '$.result') AS result;
 dotnet tool install --global Microsoft.DataApiBuilder --version 2.1.7
 ```
 
-3. Bağlantı dizesi `SQL_CONN` ortam değişkeninde olmalı. Yapılandırma dosyası parolayı değil bu değişkenin adını taşır. `<SA_PAROLASI>` yerine Bölüm 1.2'de verdiğin parolayı yaz, portun farklıysa onu da değiştir:
+3. Bağlantı dizesi `SQL_CONN` ortam değişkeninde olmalı. Yapılandırma dosyası parolayı değil bu değişkenin adını taşır. `<SA_PAROLASI>` yerine Bölüm 1.2'de verdiğin parolayı yaz, DAB ana makinede çalışır, bu yüzden konteyneri Bölüm 1.2'deki gibi `-p 14330:1433` ile başlatmış olman gerekir (farklı bir port seçtiysen onu yaz):
 
 ```bash
-export SQL_CONN="Server=localhost,1433;Database=DevBook;User ID=sa;Password=<SA_PAROLASI>;TrustServerCertificate=true;Encrypt=true"
+export SQL_CONN="Server=localhost,14330;Database=DevBook;User ID=sa;Password=<SA_PAROLASI>;TrustServerCertificate=true;Encrypt=true"
 ```
 
 Şimdi tam yapılandırma. Dosyayı `dab-config.json` adıyla kaydet (aynı dosya depoda `samples/DataApiBuilder/dab-config.json` yolunda duruyor):
@@ -1266,7 +1285,7 @@ Bu örnekleri SQL Server 2025 üzerinde bizzat çalıştırdım: gerçek belgele
 
 ```bash
 docker cp examples/01-semantic-search-kb.sql sqldev2025:/tmp/kb.sql
-docker exec sqldev2025 /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P '<SA_PAROLASI>' -C -No -b -i /tmp/kb.sql
+docker exec sqldev2025 /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$SA_PASSWORD" -C -No -b -i /tmp/kb.sql
 ```
 
 Yüklemeyi kontrol et, her belge 384 boyutlu olmalı:

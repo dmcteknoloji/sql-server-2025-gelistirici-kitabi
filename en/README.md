@@ -44,20 +44,39 @@ SQL Server 2025 (version **17.x**) is the broadest engine release since 2016. Fr
 
 ## 1.2 Set up the environment in 60 seconds with Docker
 
-The command I used to set up my lab; the same one works for you:
+The flow I used to set up my lab; the same one works for you. The container publishes no host port, so it cannot clash with something already listening on 1433. First put your password into an environment variable (upper case, lower case, digit and symbol, at least 8 characters), then start the container:
 
 ```bash
-docker run -e "ACCEPT_EULA=Y" -e "MSSQL_SA_PASSWORD=Strong#Passw0rd" \
-  -e "MSSQL_PID=Developer" -p 1433:1433 --name sqldev2025 -d \
+read -rsp "SA password: " SA_PASSWORD; export SA_PASSWORD; echo
+
+docker run -e "ACCEPT_EULA=Y" -e "MSSQL_SA_PASSWORD=$SA_PASSWORD" \
+  -e "MSSQL_PID=Developer" --name sqldev2025 -d \
   mcr.microsoft.com/mssql/server:2025-latest
 ```
 
-To connect, use `sqlcmd` (18+), **SSMS 21**, the **VS Code mssql extension** or Azure Data Studio. A quick test from inside the container:
+The server does not accept connections the moment the container starts. Poll with `SELECT 1` and continue once it is ready (up to 150 seconds):
 
 ```bash
-docker exec -it sqldev2025 /opt/mssql-tools18/bin/sqlcmd \
-  -S localhost -U sa -P 'Strong#Passw0rd' -C -No -Q "SELECT @@VERSION"
+ready=0
+for i in $(seq 1 30); do
+  if docker exec sqldev2025 /opt/mssql-tools18/bin/sqlcmd \
+       -S localhost -U sa -P "$SA_PASSWORD" -C -No -b -Q "SELECT 1" >/dev/null 2>&1; then
+    ready=1; break
+  fi
+  sleep 5
+done
+[ "$ready" = 1 ] && echo "SQL Server ready" \
+  || echo "ERROR: not ready in 150 s. See: docker logs sqldev2025"
 ```
+
+To connect, use `sqlcmd` (18+), **SSMS 21**, the **VS Code mssql extension** or Azure Data Studio. A quick test from inside the container (`-b` makes `sqlcmd` exit non-zero on a SQL error, and there is no `-it`, so it also works in scripts and CI):
+
+```bash
+docker exec sqldev2025 /opt/mssql-tools18/bin/sqlcmd \
+  -S localhost -U sa -P "$SA_PASSWORD" -C -No -b -Q "SELECT @@VERSION"
+```
+
+If you need to connect from the host (.NET samples, SSMS), start the container with `-p 14330:1433` added to the `docker run` command. Pick a free port instead of 1433 and write `Server=localhost,14330` in the connection string.
 
 > **Note:** `-C -No` = trust the server certificate + do not force encryption. In production use a valid certificate; SQL Server 2025 supports **TLS 1.3 + TDS 8.0** on the wire.
 
@@ -722,10 +741,10 @@ SELECT JSON_VALUE(@response, '$.result') AS result;
 dotnet tool install --global Microsoft.DataApiBuilder --version 2.1.7
 ```
 
-3. The connection string must be in the `SQL_CONN` environment variable. The configuration file carries the variable name, not the password. Replace `<SA_PASSWORD>` with the password you set in section 1.2, and change the port if yours differs:
+3. The connection string must be in the `SQL_CONN` environment variable. The configuration file carries the variable name, not the password. Replace `<SA_PASSWORD>` with the password you set in section 1.2, DAB runs on the host, so you must have started the container with `-p 14330:1433` as in section 1.2 (write your own port if you picked a different one):
 
 ```bash
-export SQL_CONN="Server=localhost,1433;Database=DevBook;User ID=sa;Password=<SA_PASSWORD>;TrustServerCertificate=true;Encrypt=true"
+export SQL_CONN="Server=localhost,14330;Database=DevBook;User ID=sa;Password=<SA_PASSWORD>;TrustServerCertificate=true;Encrypt=true"
 ```
 
 Now the full configuration. Save it as `dab-config.json` (the same file is in the repository at `samples/DataApiBuilder/dab-config.json`):
@@ -1266,7 +1285,7 @@ I ran these examples on SQL Server 2025 myself: I turned real documents into vec
 
 ```bash
 docker cp examples/01-semantic-search-kb.sql sqldev2025:/tmp/kb.sql
-docker exec sqldev2025 /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P '<SA_PAROLASI>' -C -No -b -i /tmp/kb.sql
+docker exec sqldev2025 /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$SA_PASSWORD" -C -No -b -i /tmp/kb.sql
 ```
 
 Check the load, every document must be 384-dimensional:
