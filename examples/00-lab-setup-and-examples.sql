@@ -105,10 +105,12 @@ SELECT REGEXP_REPLACE('  çok   fazla    boşluk ','\s+',' ') AS normalized,
 SELECT email FROM (VALUES('gecerli@x.com'),('gecersiz@@')) c(email)
 WHERE NOT REGEXP_LIKE(email,'^[\w.+-]+@[\w-]+\.[\w.-]+$');
 SELECT value FROM REGEXP_SPLIT_TO_TABLE('sql,server;2025|dev','[,;|]');
--- Fuzzy (önizleme / preview):
-SELECT EDIT_DISTANCE('Istanbul','Istambul') AS edit_dist,
-       EDIT_DISTANCE_SIMILARITY('Istanbul','Istambul') AS edit_sim,
-       JARO_WINKLER_SIMILARITY('Ankara','Ankraa') AS jw_sim;
+-- Fuzzy: RTM ve CU8'de onizleme (PREVIEW_FEATURES = ON), CU11'de onizleme gerekmez.
+-- CU11 SQL_* collation'i reddeder (Msg 9847), bu yuzden Windows collation verilir.
+-- Fuzzy: preview on RTM and CU8, no preview flag on CU11. CU11 rejects SQL_* collations (Msg 9847).
+SELECT EDIT_DISTANCE('Istanbul' COLLATE Latin1_General_100_CI_AS, 'Istambul' COLLATE Latin1_General_100_CI_AS) AS edit_dist,
+       EDIT_DISTANCE_SIMILARITY('Istanbul' COLLATE Latin1_General_100_CI_AS, 'Istambul' COLLATE Latin1_General_100_CI_AS) AS edit_sim,
+       JARO_WINKLER_SIMILARITY('Ankara' COLLATE Latin1_General_100_CI_AS, 'Ankraa' COLLATE Latin1_General_100_CI_AS) AS jw_sim;
 GO
 
 ------------------------------------------------------------------------------

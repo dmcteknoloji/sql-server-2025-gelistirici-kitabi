@@ -84,17 +84,68 @@ This book explains SQL Server 2025 from the perspective of **an engineer who bui
 
 ## 🚀 Hızlı başlangıç / Quick start
 
-```bash
-# SQL Server 2025 (Developer Edition, ücretsiz / free) - Docker
-docker run -e "ACCEPT_EULA=Y" -e "MSSQL_SA_PASSWORD=Strong#Passw0rd" \
-  -e "MSSQL_PID=Developer" -p 1433:1433 --name sqldev2025 -d \
-  mcr.microsoft.com/mssql/server:2025-latest
+Önkoşul: Docker (Linux kapsayıcıları çalışıyor olmalı), Git ve bir bash kabuğu. Windows'ta WSL ya da Git Bash kullan.
+Requires Docker (running Linux containers), Git and a bash shell. On Windows use WSL or Git Bash.
 
-# Örnekleri çalıştır / Run the examples
-docker cp examples/00-lab-setup-and-examples.sql sqldev2025:/tmp/ex.sql
-docker exec -it sqldev2025 /opt/mssql-tools18/bin/sqlcmd \
-  -S localhost -U sa -P 'Strong#Passw0rd' -C -No -i /tmp/ex.sql
+**1) Depoyu al ve depo köküne gir / Get the repository and enter its root.** Aşağıdaki tüm komutlar bu dizinden çalışır. / All commands below run from this directory.
+
+```bash
+git clone https://github.com/dmcteknoloji/sql-server-2025-gelistirici-kitabi.git
+cd sql-server-2025-gelistirici-kitabi
 ```
+
+**2) SQL Server 2025'i başlat / Start SQL Server 2025.** Bu akış ana makinede port açmaz, bu yüzden dolu bir 1433 portuyla çakışmaz. / This flow publishes no host port, so it cannot clash with something already listening on 1433.
+
+```bash
+# Kendi parolanı gir (büyük harf, küçük harf, rakam ve simge içermeli, en az 8 karakter)
+# Enter your own password (upper, lower, digit and symbol, at least 8 characters)
+read -rsp "SA parolasi / SA password: " SA_PASSWORD; export SA_PASSWORD; echo
+
+docker run -e "ACCEPT_EULA=Y" -e "MSSQL_SA_PASSWORD=$SA_PASSWORD" \
+  -e "MSSQL_PID=Developer" --name sqldev2025 -d \
+  mcr.microsoft.com/mssql/server:2025-latest
+```
+
+**3) Hazır olmasını bekle / Wait until it is ready.** Konteyner başlar başlamaz bağlantı kabul etmez, `SELECT 1` ile yoklanır (en çok 150 sn). / The server does not accept connections the moment the container starts, so poll with `SELECT 1` (up to 150 s).
+
+```bash
+ready=0
+for i in $(seq 1 30); do
+  if docker exec sqldev2025 /opt/mssql-tools18/bin/sqlcmd \
+       -S localhost -U sa -P "$SA_PASSWORD" -C -No -b -Q "SELECT 1" >/dev/null 2>&1; then
+    ready=1; break
+  fi
+  sleep 5
+done
+[ "$ready" = 1 ] && echo "SQL Server hazir / ready" \
+  || echo "HATA / ERROR: 150 sn icinde hazir olmadi / not ready in 150 s. Bak / see: docker logs sqldev2025"
+```
+
+**4) Örnekleri çalıştır / Run the examples.** `-b`, bir SQL hatasında `sqlcmd`'nin sıfır dışı kodla çıkmasını sağlar, `-it` kullanılmaz (betik ve CI gibi TTY olmayan ortamlarda da çalışsın diye). / `-b` makes `sqlcmd` exit non-zero on a SQL error. `-it` is left out so it also works without a TTY, such as in scripts and CI.
+
+```bash
+docker cp examples/00-lab-setup-and-examples.sql sqldev2025:/tmp/ex.sql
+docker exec sqldev2025 /opt/mssql-tools18/bin/sqlcmd \
+  -S localhost -U sa -P "$SA_PASSWORD" -C -No -b -i /tmp/ex.sql
+echo "cikis kodu / exit code: $?"    # 0 = hatasiz / no error
+```
+
+Hatanın gerçekten yakalandığını görmek için bilerek hatalı bir sorgu çalıştır, çıkış kodu `1` olmalı. / To see an error being caught, run a deliberately failing query, the exit code must be `1`.
+
+```bash
+docker exec sqldev2025 /opt/mssql-tools18/bin/sqlcmd \
+  -S localhost -U sa -P "$SA_PASSWORD" -C -No -b -Q "SELECT 1/0"; echo "cikis kodu / exit code: $?"
+```
+
+**5) İsteğe bağlı: ana makineden bağlanmak (.NET örnekleri, SSMS, Azure Data Studio) / Optional: connect from the host (.NET samples, SSMS, Azure Data Studio).** Konteyneri 3. adımdan önce, 2. adımdaki komuta `-p 14330:1433` ekleyerek başlat. Ana makine tarafı için 1433 yerine boş bir port seç (örnekte 14330). Konteyner zaten çalışıyorsa önce `docker rm -f sqldev2025` ile sil. / Start the container with `-p 14330:1433` added to the command in step 2, before step 3. Pick a free host port instead of 1433 (14330 in the example). If the container already runs, remove it first with `docker rm -f sqldev2025`.
+
+`<SA_PAROLASI>` yerine 2. adımda girdiğin parolayı yaz. / Replace `<SA_PAROLASI>` with the password you entered in step 2.
+
+```bash
+export SQL_CONN="Server=localhost,14330;Database=DevBook;User Id=sa;Password=<SA_PAROLASI>;Encrypt=True;TrustServerCertificate=True"
+```
+
+Temizlik / Cleanup: `docker rm -f sqldev2025`
 
 ---
 
