@@ -67,20 +67,26 @@ Bazı yenilikler (vektör indeks, CES, fuzzy eşleşme vb.) **veritabanı-kapsam
 CREATE DATABASE DevBook;
 ALTER DATABASE DevBook SET COMPATIBILITY_LEVEL = 170;
 GO
+USE DevBook;
+GO
 -- Önizleme özelliklerini aç (veritabanına kalıcı yazılır)
 ALTER DATABASE SCOPED CONFIGURATION SET PREVIEW_FEATURES = ON;
+GO
 ```
 
-Kontrol:
+> **Dikkat:** `PREVIEW_FEATURES` veritabanı kapsamlı bir ayardır ve komut, o anda bağlı olduğun veritabanına uygulanır. `USE DevBook` satırını atlarsan ayar yeni oluşturduğun veritabanında kapalı (`0`) kalır, başka bir laboratuvar veritabanındaysan orada açılır. `master` içinde çalıştırırsan motor `Msg 12122` ile reddeder.
+
+Kontrol, hem veritabanı adını hem değeri gösterir:
 
 ```sql
-SELECT name, value FROM sys.database_scoped_configurations WHERE name = 'PREVIEW_FEATURES';
+SELECT DB_NAME() AS db, name, value
+FROM sys.database_scoped_configurations WHERE name = 'PREVIEW_FEATURES';
 ```
 
 ```out
-name              value
-----------------  -----
-PREVIEW_FEATURES  1
+db       name              value
+-------  ----------------  -----
+DevBook  PREVIEW_FEATURES  1
 ```
 
 ---
@@ -128,8 +134,26 @@ dims  basetype
 
 En yakın komşuları bulmak için indekse gerek yok: `VECTOR_DISTANCE` + `ORDER BY` **tam (exact / kNN)** arama yapar. Küçük-orta kümelerde ve tüm sürümlerde (kutu + Azure + Fabric) çalışır.
 
+**Önce örnek tabloyu hazırla.** Bu bölümdeki ve sonraki bölümdeki sorgular `dbo.Articles` tablosunu kullanır. Aşağıdaki betik 100 makaleyi oluşturur. `SIN` ve `COS` ile üretilen vektörlerin her biri farklı yöne bakar ve değerler her çalıştırmada aynı çıkar. Bölüm 1.3'ü izlediysen `DevBook` hazır, betik aynı veritabanında çalışır ve tekrar çalıştırılabilir.
+
+```02-articles-table.sql
+USE DevBook;
+GO
+SET QUOTED_IDENTIFIER ON;
+DROP TABLE IF EXISTS dbo.Articles;
+GO
+CREATE TABLE dbo.Articles (id int PRIMARY KEY, title nvarchar(100), embedding vector(5));
+INSERT dbo.Articles (id, title, embedding)
+SELECT value, 'Article ' || value,
+       CAST(JSON_ARRAY(ROUND(SIN(value*0.7),4), ROUND(COS(value*0.7),4), ROUND(SIN(value*1.3),4),
+                       ROUND(COS(value*1.9),4), ROUND(SIN(value*2.3+1),4)) AS vector(5))
+FROM GENERATE_SERIES(1, 100);
+```
+
+Sorgu vektörü olarak 42 numaralı makalenin kendi vektörünü veriyorum. Beklenen sonuç bellidir: ilk sırada makalenin kendisi gelir ve kosinüs uzaklığı sıfırdır (`0` aynı yön, `2` zıt yön demektir). Sonraki iki sıra veriden gelir, bu veride 95 ve 24 numaralı makaleler.
+
 ```03-exact-knn.sql
-DECLARE @qv vector(5) = '[0.3,0.3,0.3,0.3,0.3]';
+DECLARE @qv vector(5) = (SELECT embedding FROM dbo.Articles WHERE id = 42);
 SELECT TOP (3) id, title, VECTOR_DISTANCE('cosine', embedding, @qv) AS dist
 FROM dbo.Articles
 ORDER BY dist;
@@ -137,11 +161,13 @@ ORDER BY dist;
 
 ```out
 id  title       dist
---  ----------  -------------------
-15  Article 15  0.09546583890914917
-30  Article 30  0.09546583890914917
-49  Article 49  0.09546583890914917
+--  ----------  --------------------
+42  Article 42  0.0
+95  Article 95  0.10849761962890625
+24  Article 24  0.15872138738632202
 ```
+
+> **Eşit uzaklık:** İki satırın uzaklığı aynıysa `ORDER BY dist` hangisinin önce geleceğini garanti etmez. Sonucun her çalıştırmada aynı çıkması gerekiyorsa `ORDER BY dist, id` yaz. Veride de bir tuzak olabilir. Vektörlerin hepsi aynı yöne bakıyorsa (örneğin her satır `değer * [0.01, 0.02, 0.03, 0.04, 0.05]` ise) bütün kosinüs uzaklıkları eşit çıkar ve sıralama hiçbir şey söylemez. Örnek verideki vektörlerin yönleri bu yüzden birbirinden farklı.
 
 **Saha örneği: benzer destek biletleri.** Yeni bir destek bileti geldiğinde geçmişte çözülmüş benzer biletleri bulmak çözüm süresini kısaltır. Biletlerin embedding'ini bir `vector` kolonunda tutar, yeni gelen bileti aynı modelle embed edip en yakın komşuları çekersin:
 
@@ -185,21 +211,14 @@ Msg 1934, Level 16: CREATE VECTOR INDEX failed because the following SET
 options have incorrect settings: 'QUOTED_IDENTIFIER'.
 ```
 
-Doğru kurulum:
+Doğru kurulum. Tabloyu Bölüm 2.2'de oluşturduk (vektör indeksi için tabloda en az 100 satır gerekir, orada 100 satır var), burada yalnızca indeksi ekliyoruz:
 
 ```04-vector-index.sql
 SET QUOTED_IDENTIFIER ON;
-
--- En az 100 satır gerekir; embedding'ler örnek amaçlı üretiliyor
-CREATE TABLE dbo.Articles (id int PRIMARY KEY, title nvarchar(100), embedding vector(5));
-INSERT dbo.Articles (id, title, embedding)
-SELECT value, 'Article ' || value,
-       CAST(JSON_ARRAY(value*0.01, value*0.02, value*0.03, value*0.04, value*0.05) AS vector(5))
-FROM GENERATE_SERIES(1, 100);
-
+GO
 CREATE VECTOR INDEX vec_idx ON dbo.Articles(embedding)
 WITH (METRIC = 'cosine', TYPE = 'diskann');
-
+GO
 SELECT name, type_desc FROM sys.vector_indexes;
 ```
 
@@ -221,7 +240,7 @@ Kutu üründe **`VECTOR_SEARCH` fonksiyonunu `TOP_N` parametresiyle** çağırı
 
 ```05-vector-search-box.sql
 SET QUOTED_IDENTIFIER ON;
-DECLARE @qv vector(5) = '[0.3,0.3,0.3,0.3,0.3]';
+DECLARE @qv vector(5) = (SELECT embedding FROM dbo.Articles WHERE id = 42);
 
 SELECT t.id, t.title, s.distance
 FROM VECTOR_SEARCH(
@@ -234,12 +253,14 @@ ORDER BY s.distance;
 ```
 
 ```out
-id  title      distance
---  ---------  ---------------------
-1   Article 1  9.5465958118438721E-2
-2   Article 2  9.5465958118438721E-2
-3   Article 3  9.5465958118438721E-2
+id  title       distance
+--  ----------  --------------------
+42  Article 42  0.0
+95  Article 95  0.10849761962890625
+24  Article 24  0.15872138738632202
 ```
+
+Bu küçük ve düzgün dağılmış veride yaklaşık arama, Bölüm 2.2'deki tam aramayla aynı üç makaleyi aynı sırayla döndürdü. Bu bir garanti değildir. Milyonlarca satırda ANN bazı gerçek komşuları kaçırabilir, bu yüzden önemli bir sorguda sonucu tam aramayla bir örneklem üzerinde karşılaştır.
 
 > **Azure SQL DB / Fabric SQL'de** aynı sorgu "en güncel sürüm" indeksle şöyle yazılır, `TOP_N` yerine `TOP (N) WITH APPROXIMATE`, ve `ORDER BY` yalnızca `distance` ASC olmalı: `SELECT TOP (3) WITH APPROXIMATE t.id, s.distance FROM VECTOR_SEARCH(TABLE = ... AS t, COLUMN = ..., SIMILAR_TO = @qv, METRIC = 'cosine') AS s ORDER BY s.distance;`. Güncel indeksler ayrıca **tam DML** (INSERT/UPDATE/DELETE) ve **iterative filtering** (WHERE'in aramanın içinde uygulanması) getirir; eski indeksler tabloyu salt-okunur yapıp filtreyi aramadan sonra uygulardı.
 
@@ -653,11 +674,38 @@ SELECT JSON_VALUE(@response, '$.result') AS result;
 
 ## 5.2 Otomatik REST/GraphQL: Data API Builder (DAB)
 
-**Data API Builder**, tablo ve view'larından **kod yazmadan** güvenli REST ve GraphQL uç noktaları üretir. Bir JSON yapılandırması yeterli:
+**Data API Builder**, tablo ve view'larından **kod yazmadan** güvenli REST ve GraphQL uç noktaları üretir. Bir JSON yapılandırması yeterli, ama eksiksiz olması ve üç önkoşulun hazır olması gerekir.
+
+1. `DevBook` içinde Bölüm 2.2'deki `dbo.Articles` tablosu hazır olmalı.
+2. DAB aracı kurulu olmalı. Bu bölümü **Data API Builder 2.1.7** ile çalıştırdım, sürümü sabitlemeni öneririm (.NET 10 gerekir):
+
+```bash
+dotnet tool install --global Microsoft.DataApiBuilder --version 2.1.7
+```
+
+3. Bağlantı dizesi `SQL_CONN` ortam değişkeninde olmalı. Yapılandırma dosyası parolayı değil bu değişkenin adını taşır. `<SA_PAROLASI>` yerine Bölüm 1.2'de verdiğin parolayı yaz, portun farklıysa onu da değiştir:
+
+```bash
+export SQL_CONN="Server=localhost,1433;Database=DevBook;User ID=sa;Password=<SA_PAROLASI>;TrustServerCertificate=true;Encrypt=true"
+```
+
+Şimdi tam yapılandırma. Dosyayı `dab-config.json` adıyla kaydet (aynı dosya depoda `samples/DataApiBuilder/dab-config.json` yolunda duruyor):
 
 ```20-dab-config.json
 {
-  "data-source": { "database-type": "mssql", "connection-string": "@env('SQL_CONN')" },
+  "$schema": "https://github.com/Azure/data-api-builder/releases/download/v2.1.7/dab.draft.schema.json",
+  "data-source": {
+    "database-type": "mssql",
+    "connection-string": "@env('SQL_CONN')"
+  },
+  "runtime": {
+    "rest": { "enabled": true, "path": "/api" },
+    "graphql": { "enabled": true, "path": "/graphql" },
+    "host": {
+      "mode": "development",
+      "authentication": { "provider": "Unauthenticated" }
+    }
+  },
   "entities": {
     "Article": {
       "source": "dbo.Articles",
@@ -670,12 +718,38 @@ SELECT JSON_VALUE(@response, '$.result') AS result;
 }
 ```
 
-Çalıştır: `dab start`. Artık `GET /api/Article` (REST) ve `/graphql` (GraphQL) hazır, sayfalama, filtreleme, satır düzeyi güvenlik dahil. Frontend ekipleri için ideal. DAB'ı container'daki DevBook'a karşı çalıştırdım; `GET /api/Article?$first=2` gerçek yanıtı (vektör kolonu dahil):
+`runtime` bölümü isteğe bağlı değil. Yalnızca `data-source` ve `entities` içeren kısa bir yapılandırmayla 2.1.7 sürümü açılırken `NullReferenceException` verip düşüyor, motor hiç ayağa kalkmıyor. `host` bölümündeki `development` kipi yerel deneme içindir, üretimde `production` kullan. `authenticated` rolüne yazma izni tanımlı ama bu örnekte yalnızca anonim okumayı denedim, yazma yollarını çalıştırmadım.
 
-```out DAB gerçek yanıtı: hiç kod yazmadan
-{ "value": [
-    { "id": 1, "title": "Article 1", "embedding": [0.01, 0.02, 0.03, 0.04, 0.05] },
-    { "id": 2, "title": "Article 2", "embedding": [0.02, 0.04, 0.06, 0.08, 0.10] } ] }
+DAB'ı `dab-config.json` dosyasının bulunduğu klasörde çalıştır. Varsayılan olarak bu adı arar ve `http://localhost:5000` adresinde dinler:
+
+```bash
+dab start
+```
+
+Artık REST ve GraphQL hazır, sayfalama, filtreleme ve satır düzeyi güvenlik dahil. Frontend ekipleri için ideal. İki isteği de yukarıdaki `dbo.Articles` verisine karşı çalıştırdım ve ikisi de HTTP 200 döndürdü. İlk makalelerin vektörleri, Bölüm 2.2'deki `SIN` ve `COS` formülünden gelir.
+
+**REST:** `GET /api/Article?$first=2`
+
+```bash
+curl -s 'http://localhost:5000/api/Article?$first=2'
+```
+
+```out DAB gerçek yanıtı: hiç kod yazmadan (vektör kolonu dahil)
+{"value":[{"id":1,"title":"Article 1","embedding":[6.4420003e-001,7.6480001e-001,9.6359998e-001,-3.2330000e-001,-1.5770000e-001]},{"id":2,"title":"Article 2","embedding":[9.8540002e-001,1.7000000e-001,5.1550001e-001,-7.9100001e-001,-6.3129997e-001]}],"nextLink":"http://localhost:5000/api/Article?$first=2&$after=W3siRW50aXR5TmFtZSI6IkFydGljbGUiLCJGaWVsZE5hbWUiOiJpZCIsIkZpZWxkVmFsdWUiOjIsIkRpcmVjdGlvbiI6MH1d"}
+```
+
+Yanıttaki `nextLink`, bir sonraki sayfayı almak için kullanılır. DAB'ın REST çıktısında vektör bileşenleri `6.4420003e-001` gibi bilimsel gösterimle gelir. Değer `0.6442` ile aynıdır, fark float32 yuvarlamasından doğar.
+
+**GraphQL:** `articles(first: 2)` sorgusu. Sorgu adı, `Article` varlığının çoğul biçimidir.
+
+```bash
+curl -s -H "Content-Type: application/json" \
+  -d '{"query":"{ articles(first: 2) { items { id title embedding } } }"}' \
+  http://localhost:5000/graphql
+```
+
+```out DAB gerçek yanıtı (GraphQL)
+{"data":{"articles":{"items":[{"id":1,"title":"Article 1","embedding":[0.6442,0.7648,0.9636,-0.3233,-0.1577]},{"id":2,"title":"Article 2","embedding":[0.9854,0.17,0.5155,-0.791,-0.6313]}]}}}
 ```
 
 ## 5.3 AI ajanları için: SQL MCP Server
