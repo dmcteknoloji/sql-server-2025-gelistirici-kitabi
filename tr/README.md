@@ -704,22 +704,26 @@ Developer'ın günlük hayatını en çok etkileyen motor yenilikleri.
 
 ![Şekil 7: Geleneksel kilitleme tüm sayfayı/tabloyu kilitler; Optimized Locking yalnız niteleyen satırı kilitler](../assets/fig-locking.png)
 
-Ön koşul **Accelerated Database Recovery (ADR)**'dir; **RCSI** ile en iyi sonucu verir:
+SQL Server 2025'te Optimized Locking **varsayılan olarak kapalıdır** ve veritabanı başına açılır (Azure SQL Database'de her zaman açıktır). Ön koşul **Accelerated Database Recovery (ADR)**'dir. **RCSI** ayrıca gerekir çünkü LAQ bileşeni yalnızca RCSI açıkken etkindir. Yeni bir veritabanında ADR ve RCSI açıldıktan sonra bile `IsOptimizedLockingOn` değeri `0` kalır, özelliği `OPTIMIZED_LOCKING = ON` ile ayrıca açman gerekir:
 
 ```21-optimized-locking.sql
 ALTER DATABASE DevBook SET ACCELERATED_DATABASE_RECOVERY = ON;
 ALTER DATABASE DevBook SET READ_COMMITTED_SNAPSHOT ON WITH ROLLBACK IMMEDIATE;
+ALTER DATABASE DevBook SET OPTIMIZED_LOCKING = ON;
 
 SELECT is_accelerated_database_recovery_on AS adr,
-       is_read_committed_snapshot_on       AS rcsi
+       is_read_committed_snapshot_on       AS rcsi,
+       is_optimized_locking_on             AS optimized_locking
 FROM sys.databases WHERE name = 'DevBook';
 ```
 
 ```out
-adr  rcsi
----  ----
-1    1
+adr  rcsi  optimized_locking
+---  -----  -----------------
+1    1      1
 ```
+
+Ayarın gerçek durumunu istediğin zaman `SELECT DATABASEPROPERTYEX(DB_NAME(), 'IsOptimizedLockingOn');` ile de okuyabilirsin (`1` açık, `0` kapalı, `NULL` özellik yok).
 
 **Saha örneği: kampanya anında sipariş sayacı.** İndirim başladığında binlerce eşzamanlı sipariş, ortak bir stok/sayaç satırını günceller. Klasik kilitleme sayfa/tablo escalation'ına gidip blokajı patlatır. ADR + optimized locking ile yalnız niteleyen satır kilitlendiğinden throughput belirgin artar; en sıcak sayaçları In-Memory OLTP'ye (Bölüm 6.5) taşımak daha da hızlandırır.
 
@@ -741,27 +745,72 @@ Minimum eforla mevcut iş yükünü hızlandıran özellikler. 2025 eklentileri:
 
 ## 6.4 Query Store ile regresyonu yakala
 
-Query Store, plan geçmişini ve çalışma istatistiklerini saklar; regresyona uğramış sorguyu bulup iyi planı zorlayabilirsin.
+Query Store, plan geçmişini ve çalışma istatistiklerini saklar; regresyona uğramış sorguyu bulup iyi planı zorlayabilirsin. `query_id` ve `plan_id` değerleri her veritabanında farklıdır, bu yüzden aşağıda sabit bir çift yazmıyoruz. Önce Query Store'da iz bırakacak küçük bir saklı yordam çalıştırıyoruz:
 
 ```22-query-store.sql
-SELECT TOP 10 q.query_id, rs.avg_duration, rs.count_executions, p.plan_id
+ALTER DATABASE DevBook SET QUERY_STORE = ON (OPERATION_MODE = READ_WRITE, QUERY_CAPTURE_MODE = ALL);
+GO
+CREATE OR ALTER PROCEDURE dbo.usp_QsDemo AS
+    SELECT COUNT(*) AS n FROM dbo.Articles WHERE id > 10;
+GO
+EXEC dbo.usp_QsDemo;
+GO 3
+EXEC sys.sp_query_store_flush_db;   -- bellekteki kayitlari diske yaz
+GO
+```
+
+Regresyon avında bakacağın liste, plan başına ortalama süreyi büyükten küçüğe sıralar. Sorgu ile plan `p.query_id = q.query_id` üzerinden eşleşir:
+
+```22-query-store-find.sql
+SELECT TOP 10 q.query_id, p.plan_id, rs.avg_duration, rs.count_executions
 FROM sys.query_store_runtime_stats rs
 JOIN sys.query_store_plan  p ON p.plan_id  = rs.plan_id
 JOIN sys.query_store_query q ON q.query_id = p.query_id
 ORDER BY rs.avg_duration DESC;
-
--- iyi planı zorla
-EXEC sys.sp_query_store_force_plan @query_id = 42, @plan_id = 7;
 ```
+
+Plan zorlamak için gerçek çifti Query Store'dan okuyoruz, zorluyoruz, `is_forced_plan` ile doğruluyoruz ve deneme bittiği için zorlamayı kaldırıyoruz:
+
+```22-query-store-force.sql
+DECLARE @query_id bigint, @plan_id bigint;
+SELECT TOP (1) @query_id = q.query_id, @plan_id = p.plan_id
+FROM sys.query_store_query q
+JOIN sys.query_store_plan p ON p.query_id = q.query_id
+WHERE q.object_id = OBJECT_ID('dbo.usp_QsDemo')
+ORDER BY p.last_execution_time DESC;
+
+EXEC sys.sp_query_store_force_plan   @query_id = @query_id, @plan_id = @plan_id;
+SELECT query_id, plan_id, is_forced_plan FROM sys.query_store_plan WHERE plan_id = @plan_id;
+
+-- deneme bitti, zorlamayi kaldir
+EXEC sys.sp_query_store_unforce_plan @query_id = @query_id, @plan_id = @plan_id;
+SELECT query_id, plan_id, is_forced_plan FROM sys.query_store_plan WHERE plan_id = @plan_id;
+```
+
+```out
+query_id  plan_id  is_forced_plan
+--------  -------  --------------
+144       7        1
+
+query_id  plan_id  is_forced_plan
+--------  -------  --------------
+144       7        0
+```
+
+Kimlik değerleri (`144`, `7`) bu denemeye aittir, sende farklı çıkar. Eski örnekte sabit yazılmış `@query_id = 42, @plan_id = 7` çifti, Query Store'da olmayan bir sorguyu işaret ettiği için temiz bir veritabanında `Msg 12402` veriyordu.
 
 ## 6.5 In-Memory OLTP: sıcak yol için bellek-optimize tablolar
 
-Çok yüksek yazma hızı gereken "sıcak" tablolar (sayaç, oturum, kuyruk) için **bellek-optimize tablolar** kilitsiz/latch'siz çalışır. Önce bir `MEMORY_OPTIMIZED_DATA` dosya grubu gerekir:
+Çok yüksek yazma hızı gereken "sıcak" tablolar (sayaç, oturum, kuyruk) için **bellek-optimize tablolar** kilitsiz/latch'siz çalışır. Önce bir `MEMORY_OPTIMIZED_DATA` dosya grubu gerekir. Dosyanın yolu platforma göre değişir. Linux kapsayıcıda veri dizini `/var/opt/mssql/data/` altındadır, Windows'ta ise SQL Server'ın kendi veri dizini kullanılır (varsayılan örnekte `C:\Program Files\Microsoft SQL Server\MSSQL17.MSSQLSERVER\MSSQL\DATA\` gibi bir yol). Yolu elle yazmak yerine örnek, sunucunun varsayılan veri yolunu `SERVERPROPERTY('InstanceDefaultDataPath')` ile okur, böylece aynı betik iki platformda da çalışır:
 
 ```27-inmemory.sql
 ALTER DATABASE DevBook ADD FILEGROUP imoltp CONTAINS MEMORY_OPTIMIZED_DATA;
-ALTER DATABASE DevBook ADD FILE (name='imoltp1', filename='/var/opt/mssql/data/imoltp1') TO FILEGROUP imoltp;
 
+-- Dosya yolu platforma gore degisir: sunucunun varsayilan veri yolunu oku
+DECLARE @sql nvarchar(max) = N'ALTER DATABASE DevBook ADD FILE (name=''imoltp1'', filename='''
+    + CAST(SERVERPROPERTY('InstanceDefaultDataPath') AS nvarchar(260)) + N'imoltp1'') TO FILEGROUP imoltp;';
+EXEC sys.sp_executesql @sql;
+GO
 CREATE TABLE dbo.HotCounter (Id int PRIMARY KEY NONCLUSTERED, Hits bigint)
     WITH (MEMORY_OPTIMIZED = ON, DURABILITY = SCHEMA_AND_DATA);
 INSERT dbo.HotCounter VALUES (1, 0);
@@ -801,6 +850,10 @@ Yeni RegEx/JSON fonksiyonları bile string birleştirmeyle sorgu kurmayı mazur 
 
 ## 7.3 RLS + DDM: canlı örnek ve önemli bir uyarı
 
+Aynı tabloda iki ayrı mekanizmayı deniyoruz ve her birinin ne yaptığını ayrı gösteriyoruz. **RLS** (satır düzeyi güvenlik) oturumun hangi **satırları** göreceğini belirler. **DDM** (dinamik veri maskeleme) görünen satırdaki bir **sütunun değerinin** nasıl sunulacağını belirler. Kitaptaki `Tckn` Türkiye kimlik numarasıdır.
+
+Önce kurulum: tablo, girişi olmayan iki düşük yetkili kullanıcı (`Tenant10`, `Tenant20`) ve kiracı filtresi:
+
 ```23-rls-ddm.sql
 CREATE TABLE dbo.Customers (
     Id       int,
@@ -808,17 +861,83 @@ CREATE TABLE dbo.Customers (
     Tckn     char(11) MASKED WITH (FUNCTION = 'partial(0,"*********",2)')
 );
 INSERT dbo.Customers VALUES (1,10,'12345678901'), (2,20,'98765432109');
-SELECT Id, TenantId, Tckn FROM dbo.Customers;   -- yetkili (UNMASK) kullanıcı görünümü
+
+CREATE USER Tenant10 WITHOUT LOGIN;
+CREATE USER Tenant20 WITHOUT LOGIN;
+GRANT SELECT ON dbo.Customers TO Tenant10, Tenant20;
+GO
+CREATE FUNCTION dbo.fn_TenantFilter(@TenantId int) RETURNS TABLE WITH SCHEMABINDING AS
+RETURN SELECT 1 AS allowed
+       WHERE @TenantId = CAST(SESSION_CONTEXT(N'TenantId') AS int)
+          OR IS_MEMBER('db_owner') = 1;
+GO
+CREATE SECURITY POLICY dbo.TenantPolicy
+    ADD FILTER PREDICATE dbo.fn_TenantFilter(TenantId) ON dbo.Customers
+    WITH (STATE = ON);
+```
+
+Filtre, oturumun `TenantId` bağlam değeri ile satırın `TenantId` değeri eşleşmezse satırı gizler. `db_owner` üyesi her şeyi görür. Dört kontrolü farklı oturum ve izinlerle çalıştırıyoruz:
+
+```23-rls-ddm-kontrol.sql
+-- 1) dbo: db_owner ve UNMASK yetkili
+SELECT 'dbo' AS who, Id, TenantId, Tckn FROM dbo.Customers ORDER BY Id;
+
+-- 2) Tenant10: dusuk yetkili, UNMASK yok
+EXECUTE AS USER = 'Tenant10';
+EXEC sp_set_session_context N'TenantId', 10;
+SELECT 'Tenant10' AS who, Id, TenantId, Tckn FROM dbo.Customers ORDER BY Id;
+REVERT;
+
+-- 3) Tenant20: dusuk yetkili, UNMASK yok
+EXECUTE AS USER = 'Tenant20';
+EXEC sp_set_session_context N'TenantId', 20;
+SELECT 'Tenant20' AS who, Id, TenantId, Tckn FROM dbo.Customers ORDER BY Id;
+REVERT;
+
+-- 4) Tenant10'a UNMASK ver: satir kumesi ayni kalir, yalniz Tckn degeri acilir
+GRANT UNMASK TO Tenant10;
+EXECUTE AS USER = 'Tenant10';
+EXEC sp_set_session_context N'TenantId', 10;
+SELECT 'Tenant10+UNMASK' AS who, Id, TenantId, Tckn FROM dbo.Customers ORDER BY Id;
+REVERT;
+REVOKE UNMASK FROM Tenant10;
 ```
 
 ```out
-Id  TenantId  Tckn
---  --------  -----------
-1   10        12345678901
-2   20        98765432109
+who              Id  TenantId  Tckn
+---------------  --  --------  -----------
+dbo              1   10        12345678901
+dbo              2   20        98765432109
+
+who              Id  TenantId  Tckn
+---------------  --  --------  -----------
+Tenant10         1   10        *********01
+
+who              Id  TenantId  Tckn
+---------------  --  --------  -----------
+Tenant20         2   20        *********09
+
+who              Id  TenantId  Tckn
+---------------  --  --------  -----------
+Tenant10+UNMASK  1   10        12345678901
 ```
 
-> **Maskeleme ≠ yetkilendirme.** Yukarıda `sa` (UNMASK iznine sahip) gerçek TCKN'yi görür; maskeleme yalnız **görüntüyü** gizler ve `WHERE`/`ORDER BY` ile çıkarıma açıktır. Gerçek gizlilik sınırı için **RLS + Always Encrypted** gerekir. DDM'yi "güvenlik" değil, "gözden kaçırma azaltıcı" olarak düşün.
+Bu çıktı iki etkiyi ayırır. Satır sayısı yalnızca RLS'ye bağlıdır: `Tenant10` ve `Tenant20` kendi tek satırını görür, `dbo` iki satırı görür. `Tckn` değerinin açık ya da maskeli olması yalnızca DDM'ye ve `UNMASK` iznine bağlıdır: `UNMASK` verilince satır kümesi aynı kalır, yalnızca değer açılır. Katalog iki mekanizmanın da tanımlı olduğunu doğrular:
+
+```sql
+SELECT (SELECT COUNT(*) FROM sys.security_predicates WHERE target_object_id = OBJECT_ID('dbo.Customers')) AS rls_predicates,
+       (SELECT COUNT(*) FROM sys.masked_columns WHERE object_id = OBJECT_ID('dbo.Customers')) AS masked_columns;
+```
+
+```out
+rls_predicates  masked_columns
+--------------  --------------
+1               1
+```
+
+> **Not:** Bu denemede `TenantId` bağlam değerini oturumun kendisi `sp_set_session_context` ile veriyor. Kullanıcı bu değeri kendi eliyle değiştirebildiği için gerçek bir uygulamada bağlantıyı açan uygulama katmanı değeri `@read_only = 1` ile kilitlemeli ve kullanıcılara veritabanına doğrudan erişim vermemelidir.
+
+> **Maskeleme ≠ yetkilendirme.** Yukarıda `dbo` oturumu (`UNMASK` iznine sahip) gerçek TCKN'yi görür ve `Tenant10`'a `UNMASK` verince o da görür; maskeleme yalnız **görüntüyü** gizler ve `WHERE`/`ORDER BY` ile çıkarıma açıktır. Gerçek gizlilik sınırı için **RLS + Always Encrypted** gerekir. DDM'yi "güvenlik" değil, "gözden kaçırma azaltıcı" olarak düşün.
 
 ## 7.4 2025 güvenlik güncellemeleri
 
@@ -965,7 +1084,8 @@ Bu tablo, kendi testlerimde **gerçekten karşılaştığım** hataları ve çö
 | `Msg 102 … Incorrect syntax near '='` | `REGEXP_LIKE(...) = 0`, yüklem skaler gibi kullanılmış | `WHERE NOT REGEXP_LIKE(...)` ya da `CASE WHEN REGEXP_LIKE(...)` |
 | `Msg 207 … Invalid column name 'id'` (VECTOR_SEARCH) | Tablo kolonuna sonuç alias'ıyla erişildi | Tablo kolonları **tablo alias'ı**, `distance` **sonuç alias'ı** |
 | `Msg 42227 … Cannot find a vector index with metric 'cosine'` | İndeks yok ya da metriği uyuşmuyor | Aynı metrikle `CREATE VECTOR INDEX … WITH (METRIC='cosine', …)` |
-| `Incorrect syntax near 'REGEXP_LIKE'` / fonksiyon bulunamıyor | Önizleme/uyumluluk bağlamı eksik | `PREVIEW_FEATURES = ON` + `COMPATIBILITY_LEVEL = 170` |
+| `Msg 195 … 'REGEXP_LIKE' is not a recognized built-in function name` | Uyumluluk düzeyi 170'ten düşük. `REGEXP_LIKE`, `REGEXP_MATCHES` ve `REGEXP_SPLIT_TO_TABLE` düzey 170 ister, `PREVIEW_FEATURES` gerektirmez (`REGEXP_REPLACE`, `REGEXP_SUBSTR`, `REGEXP_INSTR` ve `REGEXP_COUNT` 160'ta da çalışır) | `ALTER DATABASE … SET COMPATIBILITY_LEVEL = 170;` |
+| `Msg 195 … 'EDIT_DISTANCE' is not a recognized built-in function name` | Fuzzy eşleşme işlevleri kutu üründe `PREVIEW_FEATURES` kapalıyken yok (CU8 üzerinde ölçüldü, sürüme bağlı, bkz. Bölüm 4.4) | `ALTER DATABASE SCOPED CONFIGURATION SET PREVIEW_FEATURES = ON;` |
 | `AI_GENERATE_CHUNKS` bulunamıyor | Uyumluluk düzeyi < 170 | `ALTER DATABASE … SET COMPATIBILITY_LEVEL = 170;` |
 | Vektör indeks/arama "yokmuş" gibi davranıyor | `PREVIEW_FEATURES` kapalı | `ALTER DATABASE SCOPED CONFIGURATION SET PREVIEW_FEATURES = ON;` |
 
@@ -1124,7 +1244,7 @@ Tüm özellik ve fonksiyon adları ile GA / önizleme durumları aşağıdaki bi
 - EF Core, SQL Server Vector Search: https://learn.microsoft.com/en-us/ef/core/providers/sql-server/vector-search
 - SqlVector ile EF Core ve Dapper (Azure SQL Dev Corner): https://devblogs.microsoft.com/azure-sql/using-the-new-sqlvector-type-with-ef-core-and-dapper/
 - SQL Server 2025 vektör/AI (Azure SQL Dev Corner): https://devblogs.microsoft.com/azure-sql/sql-server-2025-embraces-vectors-setting-the-foundation-for-empowering-your-data-with-ai/
-- JSON veri tipi (T-SQL): https://learn.microsoft.com/en-us/sql/relational-databases/json/json-data-type
+- JSON veri tipi (T-SQL): https://learn.microsoft.com/en-us/sql/t-sql/data-types/json-data-type
 - Optimized locking: https://learn.microsoft.com/en-us/sql/relational-databases/performance/optimized-locking
 - Data API Builder: https://learn.microsoft.com/en-us/azure/data-api-builder/overview
 - Change event streaming: https://learn.microsoft.com/en-us/sql/relational-databases/track-changes/change-event-streaming/overview

@@ -105,10 +105,12 @@ SELECT REGEXP_REPLACE('  çok   fazla    boşluk ','\s+',' ') AS normalized,
 SELECT email FROM (VALUES('gecerli@x.com'),('gecersiz@@')) c(email)
 WHERE NOT REGEXP_LIKE(email,'^[\w.+-]+@[\w-]+\.[\w.-]+$');
 SELECT value FROM REGEXP_SPLIT_TO_TABLE('sql,server;2025|dev','[,;|]');
--- Fuzzy (önizleme / preview):
-SELECT EDIT_DISTANCE('Istanbul','Istambul') AS edit_dist,
-       EDIT_DISTANCE_SIMILARITY('Istanbul','Istambul') AS edit_sim,
-       JARO_WINKLER_SIMILARITY('Ankara','Ankraa') AS jw_sim;
+-- Fuzzy: RTM ve CU8'de onizleme (PREVIEW_FEATURES = ON), CU11'de onizleme gerekmez.
+-- CU11 SQL_* collation'i reddeder (Msg 9847), bu yuzden Windows collation verilir.
+-- Fuzzy: preview on RTM and CU8, no preview flag on CU11. CU11 rejects SQL_* collations (Msg 9847).
+SELECT EDIT_DISTANCE('Istanbul' COLLATE Latin1_General_100_CI_AS, 'Istambul' COLLATE Latin1_General_100_CI_AS) AS edit_dist,
+       EDIT_DISTANCE_SIMILARITY('Istanbul' COLLATE Latin1_General_100_CI_AS, 'Istambul' COLLATE Latin1_General_100_CI_AS) AS edit_sim,
+       JARO_WINKLER_SIMILARITY('Ankara' COLLATE Latin1_General_100_CI_AS, 'Ankraa' COLLATE Latin1_General_100_CI_AS) AS jw_sim;
 GO
 
 ------------------------------------------------------------------------------
@@ -124,22 +126,95 @@ SELECT STRING_AGG(CAST(value AS varchar(4)),',') AS series FROM GENERATE_SERIES(
 GO
 
 ------------------------------------------------------------------------------
--- 7) Eşzamanlılık / Concurrency : Optimized Locking (ADR + RCSI)
+-- 7) Eszamanlilik / Concurrency : Optimized Locking (ADR + RCSI + OPTIMIZED_LOCKING)
 ------------------------------------------------------------------------------
 ALTER DATABASE DevBook SET ACCELERATED_DATABASE_RECOVERY = ON;
 ALTER DATABASE DevBook SET READ_COMMITTED_SNAPSHOT ON WITH ROLLBACK IMMEDIATE;
-SELECT is_accelerated_database_recovery_on AS adr, is_read_committed_snapshot_on AS rcsi
+-- SQL Server 2025'te varsayilan kapali, ADR'den sonra ayrica acilir / off by default, enable after ADR
+ALTER DATABASE DevBook SET OPTIMIZED_LOCKING = ON;
+SELECT is_accelerated_database_recovery_on AS adr, is_read_committed_snapshot_on AS rcsi,
+       is_optimized_locking_on AS optimized_locking
 FROM sys.databases WHERE name = 'DevBook';
 GO
 
 ------------------------------------------------------------------------------
--- 8) Güvenlik / Security : RLS/DDM (maskeleme != yetkilendirme / masking != authz)
+-- 7b) Query Store : gercek sorgu/plan ciftini sec, zorla, dogrula, kaldir
+--     pick a real query/plan pair, force it, verify, unforce
 ------------------------------------------------------------------------------
+ALTER DATABASE DevBook SET QUERY_STORE = ON (OPERATION_MODE = READ_WRITE, QUERY_CAPTURE_MODE = ALL);
+GO
+CREATE OR ALTER PROCEDURE dbo.usp_QsDemo AS
+    SELECT COUNT(*) AS n FROM dbo.Articles WHERE id > 10;
+GO
+EXEC dbo.usp_QsDemo;
+GO 3
+EXEC sys.sp_query_store_flush_db;   -- bellekteki kayitlari diske yaz / flush to disk
+GO
+DECLARE @query_id bigint, @plan_id bigint;
+SELECT TOP (1) @query_id = q.query_id, @plan_id = p.plan_id
+FROM sys.query_store_query q
+JOIN sys.query_store_plan p ON p.query_id = q.query_id
+WHERE q.object_id = OBJECT_ID('dbo.usp_QsDemo')
+ORDER BY p.last_execution_time DESC;
+
+EXEC sys.sp_query_store_force_plan   @query_id = @query_id, @plan_id = @plan_id;
+SELECT query_id, plan_id, is_forced_plan FROM sys.query_store_plan WHERE plan_id = @plan_id;
+EXEC sys.sp_query_store_unforce_plan @query_id = @query_id, @plan_id = @plan_id;
+SELECT query_id, plan_id, is_forced_plan FROM sys.query_store_plan WHERE plan_id = @plan_id;
+GO
+
+------------------------------------------------------------------------------
+-- 8) Guvenlik / Security : RLS (satir) + DDM (sutun), maskeleme != yetkilendirme
+--    RLS rows: filter predicate by tenant. DDM columns: Tckn is masked.
+------------------------------------------------------------------------------
+DROP SECURITY POLICY IF EXISTS dbo.TenantPolicy;
+DROP FUNCTION IF EXISTS dbo.fn_TenantFilter;
 DROP TABLE IF EXISTS dbo.Customers;
+DROP USER IF EXISTS Tenant10;
+DROP USER IF EXISTS Tenant20;
+GO
 CREATE TABLE dbo.Customers (Id int, TenantId int,
     Tckn char(11) MASKED WITH (FUNCTION = 'partial(0,"*********",2)'));
 INSERT dbo.Customers VALUES (1,10,'12345678901'), (2,20,'98765432109');
-SELECT Id, TenantId, Tckn FROM dbo.Customers;  -- UNMASK yetkilisi tam görür / privileged sees full
+-- Iki dusuk yetkili kullanici, girisi yok (yalniz EXECUTE AS ile denenir) / two low-privilege users
+CREATE USER Tenant10 WITHOUT LOGIN;
+CREATE USER Tenant20 WITHOUT LOGIN;
+GRANT SELECT ON dbo.Customers TO Tenant10, Tenant20;
+GO
+-- Satir filtresi: oturumun TenantId degeri ile satirin TenantId'si eslesmeli, db_owner hepsini gorur
+CREATE FUNCTION dbo.fn_TenantFilter(@TenantId int) RETURNS TABLE WITH SCHEMABINDING AS
+RETURN SELECT 1 AS allowed
+       WHERE @TenantId = CAST(SESSION_CONTEXT(N'TenantId') AS int) OR IS_MEMBER('db_owner') = 1;
+GO
+CREATE SECURITY POLICY dbo.TenantPolicy
+    ADD FILTER PREDICATE dbo.fn_TenantFilter(TenantId) ON dbo.Customers WITH (STATE = ON);
+GO
+-- 8.1 dbo (db_owner + UNMASK): iki kiracinin satirlari, Tckn acik / both tenants, clear Tckn
+SELECT 'dbo' AS who, Id, TenantId, Tckn FROM dbo.Customers ORDER BY Id;
+GO
+-- 8.2 Tenant10: yalniz kendi satiri, Tckn maskeli / own row only, masked
+EXECUTE AS USER = 'Tenant10';
+EXEC sp_set_session_context N'TenantId', 10;
+SELECT 'Tenant10' AS who, Id, TenantId, Tckn FROM dbo.Customers ORDER BY Id;
+REVERT;
+GO
+-- 8.3 Tenant20: yalniz kendi satiri, Tckn maskeli / own row only, masked
+EXECUTE AS USER = 'Tenant20';
+EXEC sp_set_session_context N'TenantId', 20;
+SELECT 'Tenant20' AS who, Id, TenantId, Tckn FROM dbo.Customers ORDER BY Id;
+REVERT;
+GO
+-- 8.4 Tenant10'a UNMASK ver: satir kumesi ayni, yalniz Tckn degeri acilir / same rows, clear value
+GRANT UNMASK TO Tenant10;
+EXECUTE AS USER = 'Tenant10';
+EXEC sp_set_session_context N'TenantId', 10;
+SELECT 'Tenant10+UNMASK' AS who, Id, TenantId, Tckn FROM dbo.Customers ORDER BY Id;
+REVERT;
+REVOKE UNMASK FROM Tenant10;
+GO
+-- 8.5 Katalog / catalog
+SELECT (SELECT COUNT(*) FROM sys.security_predicates WHERE target_object_id = OBJECT_ID('dbo.Customers')) AS rls_predicates,
+       (SELECT COUNT(*) FROM sys.masked_columns WHERE object_id = OBJECT_ID('dbo.Customers')) AS masked_columns;
 GO
 
 ------------------------------------------------------------------------------
