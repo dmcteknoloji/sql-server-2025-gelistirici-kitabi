@@ -778,22 +778,26 @@ The engine improvements that most affect a developer's daily life.
 
 ![Figure 7: Traditional locking locks the whole page/table; Optimized Locking locks only the qualifying row](../assets/fig-locking.png)
 
-The prerequisite is **Accelerated Database Recovery (ADR)**; it works best with **RCSI**:
+In SQL Server 2025 Optimized Locking is **off by default** and is enabled per database (it is always on in Azure SQL Database). The prerequisite is **Accelerated Database Recovery (ADR)**. **RCSI** is needed as well because the LAQ component is in effect only when RCSI is on. On a new database `IsOptimizedLockingOn` stays `0` even after ADR and RCSI are enabled, so you have to turn the feature on separately with `OPTIMIZED_LOCKING = ON`:
 
 ```21-optimized-locking.sql
 ALTER DATABASE DevBook SET ACCELERATED_DATABASE_RECOVERY = ON;
 ALTER DATABASE DevBook SET READ_COMMITTED_SNAPSHOT ON WITH ROLLBACK IMMEDIATE;
+ALTER DATABASE DevBook SET OPTIMIZED_LOCKING = ON;
 
 SELECT is_accelerated_database_recovery_on AS adr,
-       is_read_committed_snapshot_on       AS rcsi
+       is_read_committed_snapshot_on       AS rcsi,
+       is_optimized_locking_on             AS optimized_locking
 FROM sys.databases WHERE name = 'DevBook';
 ```
 
 ```out
-adr  rcsi
----  ----
-1    1
+adr  rcsi  optimized_locking
+---  -----  -----------------
+1    1      1
 ```
+
+You can read the real state of the setting at any time with `SELECT DATABASEPROPERTYEX(DB_NAME(), 'IsOptimizedLockingOn');` (`1` on, `0` off, `NULL` feature not available).
 
 **Field example: an order counter during a flash sale.** When a discount starts, thousands of concurrent orders update a shared stock/counter row. Classic locking escalates to page/table locks and blocking explodes. With ADR + optimized locking, only the qualifying row is locked, so throughput rises noticeably; moving the hottest counters to In-Memory OLTP (Chapter 6.5) speeds it up further.
 
@@ -815,27 +819,72 @@ Features that speed up existing workloads with minimal effort. The 2025 addition
 
 ## 6.4 Catch regressions with Query Store
 
-Query Store keeps plan history and runtime statistics; you can find a regressed query and force the good plan.
+Query Store keeps plan history and runtime statistics; you can find a regressed query and force the good plan. The `query_id` and `plan_id` values differ in every database, so we do not hard-code a pair below. First we run a small stored procedure so that Query Store has something to record:
 
 ```22-query-store.sql
-SELECT TOP 10 q.query_id, rs.avg_duration, rs.count_executions, p.plan_id
+ALTER DATABASE DevBook SET QUERY_STORE = ON (OPERATION_MODE = READ_WRITE, QUERY_CAPTURE_MODE = ALL);
+GO
+CREATE OR ALTER PROCEDURE dbo.usp_QsDemo AS
+    SELECT COUNT(*) AS n FROM dbo.Articles WHERE id > 10;
+GO
+EXEC dbo.usp_QsDemo;
+GO 3
+EXEC sys.sp_query_store_flush_db;   -- write the in-memory records to disk
+GO
+```
+
+The list you look at when hunting regressions sorts the average duration per plan from largest to smallest. A query and its plan are matched through `p.query_id = q.query_id`:
+
+```22-query-store-find.sql
+SELECT TOP 10 q.query_id, p.plan_id, rs.avg_duration, rs.count_executions
 FROM sys.query_store_runtime_stats rs
 JOIN sys.query_store_plan  p ON p.plan_id  = rs.plan_id
 JOIN sys.query_store_query q ON q.query_id = p.query_id
 ORDER BY rs.avg_duration DESC;
-
--- force the good plan
-EXEC sys.sp_query_store_force_plan @query_id = 42, @plan_id = 7;
 ```
+
+To force a plan we read the real pair from Query Store, force it, confirm it with `is_forced_plan`, and remove the forcing because the test is over:
+
+```22-query-store-force.sql
+DECLARE @query_id bigint, @plan_id bigint;
+SELECT TOP (1) @query_id = q.query_id, @plan_id = p.plan_id
+FROM sys.query_store_query q
+JOIN sys.query_store_plan p ON p.query_id = q.query_id
+WHERE q.object_id = OBJECT_ID('dbo.usp_QsDemo')
+ORDER BY p.last_execution_time DESC;
+
+EXEC sys.sp_query_store_force_plan   @query_id = @query_id, @plan_id = @plan_id;
+SELECT query_id, plan_id, is_forced_plan FROM sys.query_store_plan WHERE plan_id = @plan_id;
+
+-- test is over, remove the forcing
+EXEC sys.sp_query_store_unforce_plan @query_id = @query_id, @plan_id = @plan_id;
+SELECT query_id, plan_id, is_forced_plan FROM sys.query_store_plan WHERE plan_id = @plan_id;
+```
+
+```out
+query_id  plan_id  is_forced_plan
+--------  -------  --------------
+144       7        1
+
+query_id  plan_id  is_forced_plan
+--------  -------  --------------
+144       7        0
+```
+
+The identifier values (`144`, `7`) belong to this test and will differ on your system. The earlier example hard-coded `@query_id = 42, @plan_id = 7`, a pair that points at a query Query Store does not hold, and raised `Msg 12402` on a clean database.
 
 ## 6.5 In-Memory OLTP: memory-optimized tables for the hot path
 
-For "hot" tables that need very high write throughput (counters, sessions, queues), **memory-optimized tables** run lock- and latch-free. First you need a `MEMORY_OPTIMIZED_DATA` filegroup:
+For "hot" tables that need very high write throughput (counters, sessions, queues), **memory-optimized tables** run lock- and latch-free. First you need a `MEMORY_OPTIMIZED_DATA` filegroup. The file path depends on the platform. In a Linux container the data directory is under `/var/opt/mssql/data/`, on Windows it is SQL Server's own data directory (on a default instance a path such as `C:\Program Files\Microsoft SQL Server\MSSQL17.MSSQLSERVER\MSSQL\DATA\`). Instead of typing the path by hand, the example reads the server's default data path with `SERVERPROPERTY('InstanceDefaultDataPath')`, so the same script runs on both platforms:
 
 ```27-inmemory.sql
 ALTER DATABASE DevBook ADD FILEGROUP imoltp CONTAINS MEMORY_OPTIMIZED_DATA;
-ALTER DATABASE DevBook ADD FILE (name='imoltp1', filename='/var/opt/mssql/data/imoltp1') TO FILEGROUP imoltp;
 
+-- The file path depends on the platform: read the server's default data path
+DECLARE @sql nvarchar(max) = N'ALTER DATABASE DevBook ADD FILE (name=''imoltp1'', filename='''
+    + CAST(SERVERPROPERTY('InstanceDefaultDataPath') AS nvarchar(260)) + N'imoltp1'') TO FILEGROUP imoltp;';
+EXEC sys.sp_executesql @sql;
+GO
 CREATE TABLE dbo.HotCounter (Id int PRIMARY KEY NONCLUSTERED, Hits bigint)
     WITH (MEMORY_OPTIMIZED = ON, DURABILITY = SCHEMA_AND_DATA);
 INSERT dbo.HotCounter VALUES (1, 0);
@@ -875,24 +924,94 @@ Even the new RegEx/JSON functions do not excuse building queries by string conca
 
 ## 7.3 RLS + DDM: a live example and an important caveat
 
+We try two separate mechanisms on the same table and show what each one does on its own. **RLS** (row-level security) decides which **rows** a session sees. **DDM** (dynamic data masking) decides how the **value of a column** in a visible row is presented. The `Tckn` column is the Turkish national ID number.
+
+Setup first: the table, two low-privilege users without a login (`Tenant10`, `Tenant20`) and the tenant filter:
+
 ```23-rls-ddm.sql
 CREATE TABLE dbo.Customers (
     Id       int,
     TenantId int,
-    Ssn      char(11) MASKED WITH (FUNCTION = 'partial(0,"*********",2)')
+    Tckn     char(11) MASKED WITH (FUNCTION = 'partial(0,"*********",2)')
 );
 INSERT dbo.Customers VALUES (1,10,'12345678901'), (2,20,'98765432109');
-SELECT Id, TenantId, Ssn FROM dbo.Customers;   -- privileged (UNMASK) user view
+
+CREATE USER Tenant10 WITHOUT LOGIN;
+CREATE USER Tenant20 WITHOUT LOGIN;
+GRANT SELECT ON dbo.Customers TO Tenant10, Tenant20;
+GO
+CREATE FUNCTION dbo.fn_TenantFilter(@TenantId int) RETURNS TABLE WITH SCHEMABINDING AS
+RETURN SELECT 1 AS allowed
+       WHERE @TenantId = CAST(SESSION_CONTEXT(N'TenantId') AS int)
+          OR IS_MEMBER('db_owner') = 1;
+GO
+CREATE SECURITY POLICY dbo.TenantPolicy
+    ADD FILTER PREDICATE dbo.fn_TenantFilter(TenantId) ON dbo.Customers
+    WITH (STATE = ON);
+```
+
+The filter hides a row unless the session's `TenantId` context value matches the row's `TenantId`. Members of `db_owner` see everything. We run four checks as different sessions with different permissions:
+
+```23-rls-ddm-check.sql
+-- 1) dbo: db_owner ve UNMASK yetkili
+SELECT 'dbo' AS who, Id, TenantId, Tckn FROM dbo.Customers ORDER BY Id;
+
+-- 2) Tenant10: dusuk yetkili, UNMASK yok
+EXECUTE AS USER = 'Tenant10';
+EXEC sp_set_session_context N'TenantId', 10;
+SELECT 'Tenant10' AS who, Id, TenantId, Tckn FROM dbo.Customers ORDER BY Id;
+REVERT;
+
+-- 3) Tenant20: dusuk yetkili, UNMASK yok
+EXECUTE AS USER = 'Tenant20';
+EXEC sp_set_session_context N'TenantId', 20;
+SELECT 'Tenant20' AS who, Id, TenantId, Tckn FROM dbo.Customers ORDER BY Id;
+REVERT;
+
+-- 4) Tenant10'a UNMASK ver: satir kumesi ayni kalir, yalniz Tckn degeri acilir
+GRANT UNMASK TO Tenant10;
+EXECUTE AS USER = 'Tenant10';
+EXEC sp_set_session_context N'TenantId', 10;
+SELECT 'Tenant10+UNMASK' AS who, Id, TenantId, Tckn FROM dbo.Customers ORDER BY Id;
+REVERT;
+REVOKE UNMASK FROM Tenant10;
 ```
 
 ```out
-Id  TenantId  Ssn
---  --------  -----------
-1   10        12345678901
-2   20        98765432109
+who              Id  TenantId  Tckn
+---------------  --  --------  -----------
+dbo              1   10        12345678901
+dbo              2   20        98765432109
+
+who              Id  TenantId  Tckn
+---------------  --  --------  -----------
+Tenant10         1   10        *********01
+
+who              Id  TenantId  Tckn
+---------------  --  --------  -----------
+Tenant20         2   20        *********09
+
+who              Id  TenantId  Tckn
+---------------  --  --------  -----------
+Tenant10+UNMASK  1   10        12345678901
 ```
 
-> **Masking ≠ authorization.** Above, `sa` (which holds UNMASK) sees the real SSN; masking only hides the **presentation** and is exposed to inference via `WHERE`/`ORDER BY`. For a real privacy boundary you need **RLS + Always Encrypted**. Treat DDM as a "shoulder-surfing reducer", not "security".
+The output separates the two effects. The row count depends only on RLS: `Tenant10` and `Tenant20` each see their own single row, `dbo` sees two rows. Whether `Tckn` is clear or masked depends only on DDM and the `UNMASK` permission: when `UNMASK` is granted the row set stays the same and only the value is revealed. The catalog confirms that both mechanisms are defined:
+
+```sql
+SELECT (SELECT COUNT(*) FROM sys.security_predicates WHERE target_object_id = OBJECT_ID('dbo.Customers')) AS rls_predicates,
+       (SELECT COUNT(*) FROM sys.masked_columns WHERE object_id = OBJECT_ID('dbo.Customers')) AS masked_columns;
+```
+
+```out
+rls_predicates  masked_columns
+--------------  --------------
+1               1
+```
+
+> **Note:** In this test the session itself sets the `TenantId` context value with `sp_set_session_context`. Because a user could change that value, a real application should have the layer that opens the connection lock the value with `@read_only = 1` and should not give users direct access to the database.
+
+> **Masking ≠ authorization.** Above, the `dbo` session (which holds `UNMASK`) sees the real Tckn, and so does `Tenant10` once `UNMASK` is granted; masking only hides the **presentation** and is exposed to inference via `WHERE`/`ORDER BY`. For a real privacy boundary you need **RLS + Always Encrypted**. Treat DDM as a "shoulder-surfing reducer", not "security".
 
 ## 7.4 2025 security updates
 
@@ -1039,7 +1158,8 @@ This table collects the errors I actually hit while testing and their fixes, the
 | `Msg 102 … Incorrect syntax near '='` | `REGEXP_LIKE(...) = 0`, a predicate used as a scalar | `WHERE NOT REGEXP_LIKE(...)` or `CASE WHEN REGEXP_LIKE(...)` |
 | `Msg 207 … Invalid column name 'id'` (VECTOR_SEARCH) | Table column referenced via the result alias | Table columns via the **table alias**, `distance` via the **result alias** |
 | `Msg 42227 … Cannot find a vector index with metric 'cosine'` | No index, or its metric doesn't match | `CREATE VECTOR INDEX … WITH (METRIC='cosine', …)` with the same metric |
-| `Incorrect syntax near 'REGEXP_LIKE'` / function not found | Preview/compatibility context missing | `PREVIEW_FEATURES = ON` + `COMPATIBILITY_LEVEL = 170` |
+| `Msg 195 … 'REGEXP_LIKE' is not a recognized built-in function name` | Compatibility level is below 170. `REGEXP_LIKE`, `REGEXP_MATCHES` and `REGEXP_SPLIT_TO_TABLE` need level 170 and do not need `PREVIEW_FEATURES` (`REGEXP_REPLACE`, `REGEXP_SUBSTR`, `REGEXP_INSTR` and `REGEXP_COUNT` also work at 160) | `ALTER DATABASE … SET COMPATIBILITY_LEVEL = 170;` |
+| `Msg 195 … 'EDIT_DISTANCE' is not a recognized built-in function name` | The fuzzy matching functions are not available on the box product while `PREVIEW_FEATURES` is off (measured on CU8, depends on the build, see section 4.4) | `ALTER DATABASE SCOPED CONFIGURATION SET PREVIEW_FEATURES = ON;` |
 | `AI_GENERATE_CHUNKS` not found | Compatibility level < 170 | `ALTER DATABASE … SET COMPATIBILITY_LEVEL = 170;` |
 | Vector index/search behaves as if absent | `PREVIEW_FEATURES` is off | `ALTER DATABASE SCOPED CONFIGURATION SET PREVIEW_FEATURES = ON;` |
 
@@ -1198,7 +1318,7 @@ All feature and function names and their GA / preview status are verified agains
 - EF Core, SQL Server Vector Search: https://learn.microsoft.com/en-us/ef/core/providers/sql-server/vector-search
 - SqlVector with EF Core and Dapper (Azure SQL Dev Corner): https://devblogs.microsoft.com/azure-sql/using-the-new-sqlvector-type-with-ef-core-and-dapper/
 - SQL Server 2025 vectors/AI (Azure SQL Dev Corner): https://devblogs.microsoft.com/azure-sql/sql-server-2025-embraces-vectors-setting-the-foundation-for-empowering-your-data-with-ai/
-- JSON data type (T-SQL): https://learn.microsoft.com/en-us/sql/relational-databases/json/json-data-type
+- JSON data type (T-SQL): https://learn.microsoft.com/en-us/sql/t-sql/data-types/json-data-type
 - Optimized locking: https://learn.microsoft.com/en-us/sql/relational-databases/performance/optimized-locking
 - Data API Builder: https://learn.microsoft.com/en-us/azure/data-api-builder/overview
 - Change event streaming: https://learn.microsoft.com/en-us/sql/relational-databases/track-changes/change-event-streaming/overview
