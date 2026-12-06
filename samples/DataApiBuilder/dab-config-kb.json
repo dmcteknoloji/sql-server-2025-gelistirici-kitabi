@@ -1,0 +1,36 @@
+{
+  "$schema": "https://github.com/Azure/data-api-builder/releases/download/v2.1.7/dab.draft.schema.json",
+  "data-source": {
+    "database-type": "mssql",
+    "connection-string": "@env('SQL_CONN')"
+  },
+  "runtime": {
+    "rest": { "enabled": true, "path": "/api" },
+    "graphql": { "enabled": true, "path": "/graphql" },
+    "host": {
+      "mode": "development",
+      "authentication": { "provider": "Unauthenticated" }
+    }
+  },
+  "entities": {
+    "Kb": {
+      "source": "dbo.Kb",
+      "rest": { "path": "/Kb" },
+      "permissions": [
+        { "role": "anonymous", "actions": ["read"] }
+      ]
+    },
+    "KbSearch": {
+      "source": {
+        "object": "dbo.usp_KbSearch",
+        "type": "stored-procedure",
+        "parameters": { "question_id": 1, "top": 3 }
+      },
+      "rest": { "path": "/KbSearch", "methods": ["GET"] },
+      "graphql": { "enabled": false },
+      "permissions": [
+        { "role": "anonymous", "actions": ["execute"] }
+      ]
+    }
+  }
+}

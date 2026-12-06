@@ -1029,21 +1029,37 @@ INSERT dbo.Signup VALUES ('bad@@');        -- CHECK violation → rejected
 
 I ran these examples on SQL Server 2025 myself: I turned real documents into vectors with a local embedding model (Ollama `all-minilm`, 384 dims), loaded them into a `vector(384)` column, and searched with live `VECTOR_DISTANCE`. (In production you generate embeddings with `AI_GENERATE_EMBEDDINGS` + Azure OpenAI, see Chapter 2.4; don't forget the engine's HTTPS requirement.)
 
-**1) Knowledge base, load with real embeddings.** Each document is embedded with an external model; the result is stored as `vector(384)`:
+**1) Load the knowledge base with ready-made vectors.** The `examples/01-semantic-search-kb.sql` script in the repository creates the `dbo.Kb` table with 6 documents and a `dbo.KbQuery` table that holds a fixed question vector. The vectors are real 384-dimension embeddings taken from the Ollama `all-minilm` model. Running the script needs no model or external service, and on an empty lab it creates `DevBook` if it does not exist. Run it from the repository root (container name and password as in section 1.2):
 
-```project-1.sql
-CREATE TABLE dbo.Kb (id int PRIMARY KEY, chunk nvarchar(300), embedding vector(384));
--- Each row is filled with a real 384-dim vector from an embedding model
-INSERT dbo.Kb VALUES (1, N'SQL Server 2025 offers a built-in vector type and DiskANN index for semantic similarity search.', CAST('[...]' AS vector(384)));
--- ... 6 documents ...
+```bash
+docker cp examples/01-semantic-search-kb.sql sqldev2025:/tmp/kb.sql
+docker exec sqldev2025 /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P '<SA_PAROLASI>' -C -No -b -i /tmp/kb.sql
 ```
 
-**2) Embed the question, fetch the 3 nearest documents** (live output):
+Check the load, every document must be 384-dimensional:
+
+```project-1.sql
+SELECT id, VECTORPROPERTY(embedding, 'Dimensions') AS dims, LEFT(chunk, 50) AS chunk
+FROM dbo.Kb ORDER BY id;
+```
+
+```out
+id  dims  chunk
+--  ----  --------------------------------------------------
+1   384   SQL Server 2025 offers a built-in vector type and
+2   384   Optimized Locking reduces lock blocking and memory
+3   384   The native JSON type stores documents in a binary
+4   384   Regular expression functions provide pattern match
+5   384   Change Event Streaming publishes changes to Azure
+6   384   Always Encrypted keeps data hidden even from the d
+```
+
+**2) Fetch the 3 nearest documents with the fixed question vector** (live output):
 
 ```project-2.sql
-DECLARE @q vector(384) = CAST('[...question embedding...]' AS vector(384));
+DECLARE @q vector(384) = (SELECT embedding FROM dbo.KbQuery WHERE id = 1);
 SELECT TOP (3) id, chunk, ROUND(VECTOR_DISTANCE('cosine', embedding, @q), 4) AS dist
-FROM dbo.Kb ORDER BY dist;
+FROM dbo.Kb ORDER BY dist, id;
 ```
 
 Question: *"how do I find semantically similar text in the database?"*
@@ -1053,17 +1069,59 @@ id  chunk                                                                       
 --  ------------------------------------------------------------------------------------------------  ------
 1   SQL Server 2025 offers a built-in vector type and DiskANN index for semantic similarity search.   0.4082
 3   The native JSON type stores documents in a binary format and speeds up indexed queries.           0.7696
-4   Regular expression functions provide pattern matching and validation without CLR.                 0.8228
+4   Regular expression functions provide pattern matching and validation without CLR.                 0.8225
 ```
 
-Semantic search works: although the question shares no keyword with it, the nearest document (0.41) is #1, which talks about **semantic search**; JSON (0.77) and RegEx (0.82) are clearly farther. The distance gap shows the ranking is genuinely meaning-based.
+The expected neighbor ids are `1, 3, 4`. Semantic search works: although the question shares no keyword with it, the nearest document (0.41) is #1, which talks about **semantic search**, and JSON (0.77) and RegEx (0.82) are clearly farther. The distance gap shows the ranking is genuinely meaning-based. We wrote `ORDER BY dist, id` so the order stays fixed when distances are equal.
 
-**3) Serve it as an API, without writing a single line of code.** Expose the same table over REST with Data API Builder (see Chapter 5.2); this too was verified myself:
+**If you want to produce your own embeddings.** `samples/SemanticSearch/make-kb.py` produces the same data from a local Ollama model. Download the model with `ollama pull all-minilm` and run `python3 samples/SemanticSearch/make-kb.py kb.sql query.txt`. The ready-made data in the repository was produced with this script, and running the script produced `INSERT` lines identical to the ones in the repository. If you change the model or the document list the vector size may change, in which case update the `vector(384)` definition in the table.
 
-```out GET /api/Article?$first=2: real DAB response
-{ "value": [
-    { "id": 1, "title": "Article 1", "embedding": [0.01, 0.02, 0.03, 0.04, 0.05] },
-    { "id": 2, "title": "Article 2", "embedding": [0.02, 0.04, 0.06, 0.08, 0.10] } ] }
+**3) Serve it as an API, without writing a single line of code.** Expose the same table over REST with Data API Builder (see section 5.2 for installation and prerequisites). A ready-made configuration for this mini project is in `samples/DataApiBuilder/dab-config-kb.json`. The entities part of that configuration:
+
+```project-3.json
+{
+  "entities": {
+    "Kb": {
+      "source": "dbo.Kb",
+      "rest": { "path": "/Kb" },
+      "permissions": [
+        { "role": "anonymous", "actions": ["read"] }
+      ]
+    },
+    "KbSearch": {
+      "source": {
+        "object": "dbo.usp_KbSearch",
+        "type": "stored-procedure",
+        "parameters": { "question_id": 1, "top": 3 }
+      },
+      "rest": { "path": "/KbSearch", "methods": ["GET"] },
+      "graphql": { "enabled": false },
+      "permissions": [
+        { "role": "anonymous", "actions": ["execute"] }
+      ]
+    }
+  }
+}
+```
+
+It serves two different things, do not mix them up. The `Kb` entity is a plain read of the table and does no semantic ranking:
+
+```bash
+curl -s 'http://localhost:5000/api/Kb?$first=3&$select=id,chunk'
+```
+
+```out real DAB response: table read (first three rows by id, not semantic ranking)
+{"value":[{"id":1,"chunk":"SQL Server 2025 offers a built-in vector type and DiskANN index for semantic similarity search."},{"id":2,"chunk":"Optimized Locking reduces lock blocking and memory under high-concurrency OLTP workloads."},{"id":3,"chunk":"The native JSON type stores documents in a binary format and speeds up indexed queries."}],"nextLink":"http://localhost:5000/api/Kb?$first=3&$select=id,chunk&$after=W3siRW50aXR5TmFtZSI6IktiIiwiRmllbGROYW1lIjoiaWQiLCJGaWVsZFZhbHVlIjozLCJEaXJlY3Rpb24iOjB9XQ=="}
+```
+
+Semantic ranking is served by the `dbo.usp_KbSearch` stored procedure. The script creates it and it runs the same query as above:
+
+```bash
+curl -s 'http://localhost:5000/api/KbSearch?question_id=1'
+```
+
+```out real DAB response: semantic search (same ids as SQL: 1, 3, 4)
+{"value":[{"id":1,"chunk":"SQL Server 2025 offers a built-in vector type and DiskANN index for semantic similarity search.","dist":0.4082},{"id":3,"chunk":"The native JSON type stores documents in a binary format and speeds up indexed queries.","dist":0.7696},{"id":4,"chunk":"Regular expression functions provide pattern matching and validation without CLR.","dist":0.8225}]}
 ```
 
 The result: **chunk (live) → embed (real model) → store (`vector`) → search (`VECTOR_DISTANCE`, live) → serve (DAB REST, live)**, all database-centric, with no separate vector DB or search service.
