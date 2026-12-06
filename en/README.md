@@ -40,7 +40,7 @@ SQL Server 2025 (version **17.x**) is the broadest engine release since 2016. Fr
 - **Concurrency**: Optimized Locking radically reduces blocking and lock memory.
 - **Free developer editions**: Standard Developer and Enterprise Developer.
 
-![Figure 1: The database is now an AI application platform](../assets/fig-platform.png)
+![Figure 1: The database is now an AI application platform](../assets/en/fig-platform.png)
 
 ## 1.2 Set up the environment in 60 seconds with Docker
 
@@ -219,7 +219,7 @@ The performance-themed ticket returned the two performance tickets, not the conn
 
 On millions of rows an exact scan is expensive. A **DiskANN**-based vector index makes it scalable with approximate nearest neighbor (ANN) search.
 
-![Figure 2: Exact (kNN) compares against every row; DiskANN (ANN) hops across a graph with far fewer comparisons](../assets/fig-ann.png)
+![Figure 2: Exact (kNN) compares against every row; DiskANN (ANN) hops across a graph with far fewer comparisons](../assets/en/fig-ann.png)
 
 While trying it I hit four practical traps, in order:
 
@@ -285,7 +285,7 @@ On this small, evenly spread data set the approximate search returned the same t
 
 > **On Azure SQL DB / Fabric SQL** the same query with a "latest version" index is written with `TOP (N) WITH APPROXIMATE` instead of `TOP_N`, and `ORDER BY` must be `distance` ASC only: `SELECT TOP (3) WITH APPROXIMATE t.id, s.distance FROM VECTOR_SEARCH(TABLE = ... AS t, COLUMN = ..., SIMILAR_TO = @qv, METRIC = 'cosine') AS s ORDER BY s.distance;`. Latest-version indexes also bring **full DML** (INSERT/UPDATE/DELETE) and **iterative filtering** (WHERE applied during the search); earlier indexes made the table read-only and applied filters after the search.
 
-![Figure 3: The same `VECTOR_SEARCH`: `TOP_N` on the box, `TOP (N) WITH APPROXIMATE` on Azure SQL/Fabric](../assets/fig-boxcloud.png)
+![Figure 3: The same `VECTOR_SEARCH`: `TOP_N` on the box, `TOP (N) WITH APPROXIMATE` on Azure SQL/Fabric](../assets/en/fig-boxcloud.png)
 
 ## 2.4 Generate embeddings inside the database
 
@@ -384,7 +384,7 @@ r developers.               3            13
 
 With `OVERLAP` (a percentage 0-50) you overlap consecutive chunks to improve retrieval accuracy. The full RAG flow: `AI_GENERATE_CHUNKS` → `AI_GENERATE_EMBEDDINGS` → `INSERT` into a `vector(1536)` column → `VECTOR_DISTANCE`/`VECTOR_SEARCH` against the query vector.
 
-![Figure 4: The end-to-end RAG pipeline, entirely inside the database](../assets/fig-rag.png)
+![Figure 4: The end-to-end RAG pipeline, entirely inside the database](../assets/en/fig-rag.png)
 
 ## 2.6 Application side: .NET and EF Core
 
@@ -410,7 +410,7 @@ You run semantic search over LINQ with `EF.Functions.VectorDistance(...)`; the f
 
 Decisions need real numbers. I ran the same query 5 times each, exact (no index) and DiskANN ANN (`VECTOR_SEARCH`), over a **100,000-row, 16-dimension** table (warm cache):
 
-![Figure 5: Exact kNN ~13 ms, DiskANN ANN ~5 ms (100,000 rows, 16 dims; my own measurement)](../assets/fig-perf.png)
+![Figure 5: Exact kNN ~13 ms, DiskANN ANN ~5 ms (100,000 rows, 16 dims; my own measurement)](../assets/en/fig-perf.png)
 
 - **Exact (kNN):** ~11-14 ms (median ~13 ms). Every query compares against all rows: O(n).
 - **ANN (DiskANN):** ~4-5 ms (some warm calls <1 ms). It hops across a graph.
@@ -818,7 +818,7 @@ The **SQL MCP Server** (via Data API Builder) lets custom or Foundry AI agents c
 
 CES publishes DML changes (insert/update/delete), **with schema plus old/new values**, near real time to **Azure Event Hubs**. Format: **CloudEvent** (JSON or Avro Binary). It is the event-driven successor to CDC, for keeping microservices, cache invalidation and search indexing in sync with data.
 
-![Figure 6: Change streaming, DML → CES → Event Hubs (CloudEvent) → consumers](../assets/fig-ces.png)
+![Figure 6: Change streaming, DML → CES → Event Hubs (CloudEvent) → consumers](../assets/en/fig-ces.png)
 
 **Field example: keep search and cache in sync with data.** When an order is updated, CES publishes the change to Event Hubs as a CloudEvent; a consumer microservice picks up the event and refreshes the search index and cache. That solves the "the database was written but the search results/cache are stale" problem without a polling job or extra code on the application side.
 
@@ -834,7 +834,7 @@ The engine improvements that most affect a developer's daily life.
 
 **Optimized Locking** radically reduces lock memory and blocking. Two mechanisms: **Lock After Qualification (LAQ)** (a row is locked only after it qualifies) and **Transaction-ID (TID) locking**. The result: lock escalation is largely eliminated, with far less blocking under high-concurrency OLTP.
 
-![Figure 7: Traditional locking locks the whole page/table; Optimized Locking locks only the qualifying row](../assets/fig-locking.png)
+![Figure 7: Traditional locking locks the whole page/table; Optimized Locking locks only the qualifying row](../assets/en/fig-locking.png)
 
 In SQL Server 2025 Optimized Locking is **off by default** and is enabled per database (it is always on in Azure SQL Database). The prerequisite is **Accelerated Database Recovery (ADR)**. **RCSI** is needed as well because the LAQ component is in effect only when RCSI is on. On a new database `IsOptimizedLockingOn` stays `0` even after ADR and RCSI are enabled, so you have to turn the feature on separately with `OPTIMIZED_LOCKING = ON`:
 
@@ -978,7 +978,7 @@ Even the new RegEx/JSON functions do not excuse building queries by string conca
 | Tamper evidence | Ledger | Cryptographic verifiability / compliance |
 | Bulk encryption | TDE + AKV/Managed HSM | Encrypted data at rest |
 
-![Figure 8: Defense in depth: each layer from transport to disk adds a distinct safeguard](../assets/fig-security.png)
+![Figure 8: Defense in depth: each layer from transport to disk adds a distinct safeguard](../assets/en/fig-security.png)
 
 ## 7.3 RLS + DDM: a live example and an important caveat
 
