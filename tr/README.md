@@ -1043,7 +1043,7 @@ Güncellenebilir (updatable) ledger tabloları da vardır, bunlar system-version
 
 ## 7.6 Always Encrypted: veritabanı yöneticisi bile göremez (canlı, yerel)
 
-Always Encrypted ile veri **istemci tarafında** şifrelenir; sunucu, DBA dahil, yalnızca ciphertext görür ve anahtar sunucuda hiç bulunmaz. Bunu **tamamen yerel** kurdum (Azure ya da Windows sertifika deposu olmadan): Column Master Key olarak self-signed bir RSA sertifikası, `Microsoft.Data.SqlClient`'ta ise **özel bir anahtar-deposu sağlayıcısı** (`SqlColumnEncryptionKeyStoreProvider`) kullandım. Derlenip çalışan tam kod: `samples/AlwaysEncryptedDemo`.
+Always Encrypted ile veri **istemci tarafında** şifrelenir; sunucu, DBA dahil, yalnızca ciphertext görür ve anahtar sunucuda hiç bulunmaz. Bunu **tamamen yerel** kurdum (Azure ya da Windows sertifika deposu olmadan): Column Master Key olarak self-signed bir RSA sertifikası, `Microsoft.Data.SqlClient`'ta ise **özel bir anahtar-deposu sağlayıcısı** (`SqlColumnEncryptionKeyStoreProvider`) kullandım. Derlenip çalışan tam kod: `samples/AlwaysEncryptedDemo`. Örnek tekrar çalıştırılabilir: normal çalıştırma mevcut tabloyu, satırları ve anahtarları silmez. Sıfırlamak için `dotnet run -- --reset` yazman gerekir.
 
 ```31-always-encrypted.sql
 CREATE COLUMN MASTER KEY CMK1 WITH (KEY_STORE_PROVIDER_NAME='DMC_LOCAL', KEY_PATH='local/dmc-cmk');
